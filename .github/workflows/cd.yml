@@ -1,0 +1,130 @@
+name: DeVine AI CD
+
+on:
+  push:
+    branches: [ main, qa ]
+    paths:
+      - 'app/**'
+      - 'Dockerfile'
+      - 'requirements.txt'
+      - '.github/workflows/cd.yml'
+      - '.github/actions/deploy/**'
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: '배포할 기존 이미지 태그 (비우면 현재 브랜치 HEAD를 빌드해 배포)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# 같은 환경 배포는 순서대로 하나씩
+concurrency:
+  group: cd-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      image_tag: ${{ steps.target.outputs.image_tag }}
+      build: ${{ steps.target.outputs.build }}
+    steps:
+    - id: target
+      env:
+        REF: ${{ github.ref_name }}
+        INPUT_TAG: ${{ inputs.image_tag }}
+      run: |
+        # 배포 환경은 실행 브랜치로만 정한다 (main=prod, qa=qa). 다른 브랜치의 워크플로 파일로 배포하지 않기 위함
+        case "$REF" in
+          main) ENVIRONMENT=prod; PREFIX="" ;;
+          qa) ENVIRONMENT=qa; PREFIX="qa-" ;;
+          *) echo "::error::CD는 main 또는 qa 브랜치에서만 실행할 수 있습니다 (현재: $REF)"; exit 1 ;;
+        esac
+        if [ -n "$INPUT_TAG" ]; then
+          case "$INPUT_TAG" in
+            *[!A-Za-z0-9._-]*) echo "::error::이미지 태그 형식이 올바르지 않습니다: $INPUT_TAG"; exit 1 ;;
+          esac
+          if [ "$ENVIRONMENT" = qa ] && [ "${INPUT_TAG#qa-}" = "$INPUT_TAG" ]; then
+            echo "::error::qa 배포 태그는 qa- 로 시작해야 합니다: $INPUT_TAG"; exit 1
+          fi
+          if [ "$ENVIRONMENT" = prod ] && [ "${INPUT_TAG#qa-}" != "$INPUT_TAG" ]; then
+            echo "::error::운영에는 qa- 태그를 배포할 수 없습니다: $INPUT_TAG"; exit 1
+          fi
+          TAG="$INPUT_TAG"; BUILD=false
+        else
+          TAG="${PREFIX}${GITHUB_SHA}"; BUILD=true
+        fi
+        {
+          echo "environment=$ENVIRONMENT"
+          echo "image_tag=$TAG"
+          echo "build=$BUILD"
+        } >> "$GITHUB_OUTPUT"
+        echo "$ENVIRONMENT <- $TAG (build: $BUILD)"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    # qa(OCI)는 ARM, 운영(EC2)은 x86
+    runs-on: ${{ needs.prepare.outputs.environment == 'qa' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: docker/setup-buildx-action@v3
+
+    - uses: docker/login-action@v3
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_PASSWORD }}
+
+    - uses: docker/build-push-action@v5
+      with:
+        context: .
+        push: true
+        tags: |
+          ${{ secrets.DOCKER_USERNAME }}/devine-ai:${{ needs.prepare.outputs.image_tag }}
+          ${{ secrets.DOCKER_USERNAME }}/devine-ai:${{ needs.prepare.outputs.environment == 'qa' && 'qa-latest' || 'latest' }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+  # 시크릿이 비어 있을 때 다른 서버로 넘어가지 않도록 환경별 job을 분리
+  deploy-prod:
+    needs: [ prepare, build ]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.environment == 'prod' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/deploy
+      with:
+        ssh-host: ${{ secrets.EC2_HOST }}
+        ssh-username: ${{ secrets.EC2_USERNAME }}
+        ssh-key: ${{ secrets.EC2_SSH_KEY }}
+        ssh-port: ${{ secrets.EC2_SSH_PORT }}
+        environment: prod
+        service-name: ai
+        docker-image: ${{ secrets.DOCKER_USERNAME }}/devine-ai
+        image-tag: ${{ needs.prepare.outputs.image_tag }}
+        s3-bucket: ${{ secrets.S3_BUCKET_NAME }}
+
+  deploy-qa:
+    needs: [ prepare, build ]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.environment == 'qa' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/deploy
+      with:
+        ssh-host: ${{ secrets.OCI_HOST }}
+        ssh-username: ${{ secrets.OCI_USERNAME }}
+        ssh-key: ${{ secrets.OCI_SSH_KEY }}
+        ssh-port: ${{ secrets.OCI_SSH_PORT }}
+        environment: qa
+        service-name: ai
+        docker-image: ${{ secrets.DOCKER_USERNAME }}/devine-ai
+        image-tag: ${{ needs.prepare.outputs.image_tag }}
+        s3-bucket: ${{ secrets.S3_BUCKET_NAME }}
