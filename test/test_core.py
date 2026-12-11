@@ -82,7 +82,7 @@ def test_text_processor():
     return text
 
 
-async def test_embedding_service(text: str):
+async def check_embedding_service(text: str):
     """임베딩 서비스 테스트"""
     print("\n[2] 임베딩 서비스 테스트")
     print("-" * 50)
@@ -114,7 +114,7 @@ async def main():
         text = test_text_processor()
 
         # 2. 임베딩 서비스 테스트
-        vector = await test_embedding_service(text)
+        vector = await check_embedding_service(text)
 
         print("\n" + "=" * 50)
         print("모든 테스트 통과!")
