@@ -1,0 +1,136 @@
+name: Deploy Module
+description: Deploy a module via SSH with healthcheck and rollback
+
+inputs:
+  ssh-host:
+    description: 'SSH host'
+    required: true
+  ssh-username:
+    description: 'SSH username'
+    required: true
+  ssh-key:
+    description: 'SSH private key'
+    required: true
+  ssh-port:
+    description: 'SSH port'
+    required: true
+  environment:
+    description: 'Deployment environment (prod or qa)'
+    required: true
+  service-name:
+    description: 'Docker compose service name (e.g. ai)'
+    required: true
+  docker-image:
+    description: 'Full docker image name (e.g. user/devine-ai)'
+    required: true
+  image-tag:
+    description: 'Docker image tag to deploy'
+    required: true
+  s3-bucket:
+    description: 'S3 bucket for env file'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Deploy via SSH
+      uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+      with:
+        host: ${{ inputs.ssh-host }}
+        username: ${{ inputs.ssh-username }}
+        key: ${{ inputs.ssh-key }}
+        port: ${{ inputs.ssh-port }}
+        command_timeout: 30m
+        script: |
+          cd ~/Devine_Deploy/service || exit 1
+
+          # api·realtime·ai 배포가 .env와 컨테이너 재생성을 겹쳐 쓰지 않도록 백엔드 CD와 같은 락으로 직렬화
+          (
+          flock -w 900 9 || { echo "ERROR: failed to acquire deploy lock"; exit 1; }
+
+          git pull origin main || { echo "ERROR: git pull failed"; exit 1; }
+
+          # 다운로드가 실패해도 이전 .env가 남아 통과하지 않도록 임시 파일로 받은 뒤 교체
+          rm -f .env.download
+          if ! (umask 077 && aws s3 cp "s3://${{ inputs.s3-bucket }}/config/.env.${{ inputs.environment }}" .env.download) \
+            || [ ! -s .env.download ] || ! chmod 600 .env.download || ! mv -f .env.download .env; then
+            rm -f .env.download
+            echo "ERROR: failed to download .env from S3"
+            exit 1
+          fi
+
+          IMAGE="${{ inputs.docker-image }}"
+          NEW_TAG="${{ inputs.image-tag }}"
+          SERVICE="${{ inputs.service-name }}"
+          ENV="${{ inputs.environment }}"
+
+          [ -n "$NEW_TAG" ] || { echo "ERROR: image tag is empty"; exit 1; }
+
+          # inspect 실패가 파이프에 가려지지 않도록 변수로 받은 뒤 태그만 분리
+          container_tag() {
+            REF=$(docker inspect --format='{{.Config.Image}}' "$1" 2>/dev/null) || return 1
+            TAG=${REF##*:}
+            case "$TAG" in ""|*/*|"$REF") return 1 ;; esac
+            echo "$TAG"
+          }
+
+          # 롤백 대상은 지금 실행 중인 컨테이너의 태그 (서버는 latest를 pull하지 않으므로 별칭 태그는 믿을 수 없음)
+          # 조회에 실패하면 롤백할 수 없으므로 기존 컨테이너를 건드리기 전에 중단, 조회 성공 + 결과 없음만 최초 배포로 본다
+          PREV_TAG=""
+          CURRENT_ID=$(docker compose ps -q "${SERVICE}") || { echo "ERROR: failed to list current ${SERVICE} container"; exit 1; }
+          if [ -n "$CURRENT_ID" ]; then
+            PREV_TAG=$(container_tag "$CURRENT_ID") || { echo "ERROR: failed to read tag of current ${SERVICE} container"; exit 1; }
+          fi
+          echo "Current tag: ${PREV_TAG:-none} -> new tag: ${NEW_TAG}"
+
+          # 중지·삭제가 실패하면 이전 컨테이너가 남아 헬스 체크를 통과하므로, 실행 중인 태그까지 확인
+          recreate() {
+            export DOCKER_IMAGE_TAG="$1"
+            docker compose stop "${SERVICE}" || true
+            docker compose rm -f "${SERVICE}" || true
+            docker compose up -d "${SERVICE}" || { echo "ERROR: compose up failed ($1)"; return 1; }
+            RUNNING_TAG=$(container_tag "$(docker compose ps -q "${SERVICE}")")
+            [ "$RUNNING_TAG" = "$1" ] || { echo "ERROR: running tag '${RUNNING_TAG}' is not $1"; return 1; }
+          }
+
+          wait_healthy() {
+            CONTAINER_ID=$(docker compose ps -q "${SERVICE}")
+            TIMEOUT=300
+            echo "Waiting for ${SERVICE} container to be healthy..."
+            while [ $TIMEOUT -gt 0 ]; do
+              STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null || echo "starting")
+              echo "Health status: $STATUS (timeout: ${TIMEOUT}s)"
+              [ "$STATUS" = "healthy" ] && return 0
+              [ "$STATUS" = "unhealthy" ] && return 1
+              sleep 3
+              TIMEOUT=$((TIMEOUT - 3))
+            done
+            return 1
+          }
+
+          export DOCKER_IMAGE_TAG=${NEW_TAG}
+          docker compose pull "${SERVICE}" || { echo "ERROR: image pull failed (${NEW_TAG})"; exit 1; }
+
+          if ! recreate "${NEW_TAG}" || ! wait_healthy; then
+            echo "Deploy of ${NEW_TAG} failed, showing logs..."
+            docker compose logs --tail=100 "${SERVICE}"
+            if [ -n "$PREV_TAG" ]; then
+              echo "Rolling back to ${PREV_TAG}..."
+              if recreate "${PREV_TAG}" && wait_healthy; then
+                echo "Rollback to ${PREV_TAG} healthy"
+              else
+                echo "ERROR: rollback to ${PREV_TAG} failed"
+                docker compose logs --tail=100 "${SERVICE}"
+              fi
+            else
+              echo "ERROR: no running container before deploy, nothing to roll back to"
+            fi
+            exit 1
+          fi
+
+          echo "${SERVICE} (${ENV}) deployment successful! (${NEW_TAG}, rollback: ${PREV_TAG:-none})"
+
+          docker image prune -f
+          docker images "${IMAGE}" --format "{{.Tag}}" | grep -v -x -E "${NEW_TAG}|${PREV_TAG}" | xargs -r -I {} docker rmi "${IMAGE}:{}" 2>/dev/null || true
+          echo "Image cleanup completed"
+          ) 9>/tmp/devine-deploy.lock
