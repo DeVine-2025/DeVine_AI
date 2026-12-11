@@ -66,31 +66,38 @@ runs:
 
           [ -n "$NEW_TAG" ] || { echo "ERROR: image tag is empty"; exit 1; }
 
-          # inspect 실패가 파이프에 가려지지 않도록 변수로 받은 뒤 태그만 분리
-          container_tag() {
-            REF=$(docker inspect --format='{{.Config.Image}}' "$1" 2>/dev/null) || return 1
-            TAG=${REF##*:}
-            case "$TAG" in ""|*/*|"$REF") return 1 ;; esac
-            echo "$TAG"
+          # 같은 태그가 다시 푸시되면 다른 이미지를 가리키므로 롤백·검증은 이미지 ID 기준
+          ROLLBACK_TAG=rollback
+
+          container_image_id() {
+            docker inspect --format='{{.Image}}' "$1" 2>/dev/null
           }
 
-          # 롤백 대상은 지금 실행 중인 컨테이너의 태그 (서버는 latest를 pull하지 않으므로 별칭 태그는 믿을 수 없음)
           # 조회에 실패하면 롤백할 수 없으므로 기존 컨테이너를 건드리기 전에 중단, 조회 성공 + 결과 없음만 최초 배포로 본다
-          PREV_TAG=""
+          PREV_ID=""
           CURRENT_ID=$(docker compose ps -q "${SERVICE}") || { echo "ERROR: failed to list current ${SERVICE} container"; exit 1; }
           if [ -n "$CURRENT_ID" ]; then
-            PREV_TAG=$(container_tag "$CURRENT_ID") || { echo "ERROR: failed to read tag of current ${SERVICE} container"; exit 1; }
+            PREV_ID=$(container_image_id "$CURRENT_ID")
+            if [ -z "$PREV_ID" ] || ! docker tag "$PREV_ID" "${IMAGE}:${ROLLBACK_TAG}"; then
+              echo "ERROR: failed to pin image of current ${SERVICE} container for rollback"
+              exit 1
+            fi
           fi
-          echo "Current tag: ${PREV_TAG:-none} -> new tag: ${NEW_TAG}"
 
-          # 중지·삭제가 실패하면 이전 컨테이너가 남아 헬스 체크를 통과하므로, 실행 중인 태그까지 확인
+          export DOCKER_IMAGE_TAG="${NEW_TAG}"
+          docker compose pull "${SERVICE}" || { echo "ERROR: image pull failed (${NEW_TAG})"; exit 1; }
+          NEW_ID=$(docker image inspect --format='{{.Id}}' "${IMAGE}:${NEW_TAG}" 2>/dev/null)
+          [ -n "$NEW_ID" ] || { echo "ERROR: failed to read image id of ${NEW_TAG}"; exit 1; }
+          echo "Image: ${PREV_ID:-none} -> ${NEW_ID} (${NEW_TAG})"
+
+          # 중지·삭제가 실패하면 이전 컨테이너가 남아 헬스 체크를 통과하므로, 실행 중인 이미지 ID까지 확인
           recreate() {
             export DOCKER_IMAGE_TAG="$1"
             docker compose stop "${SERVICE}" || true
             docker compose rm -f "${SERVICE}" || true
             docker compose up -d "${SERVICE}" || { echo "ERROR: compose up failed ($1)"; return 1; }
-            RUNNING_TAG=$(container_tag "$(docker compose ps -q "${SERVICE}")")
-            [ "$RUNNING_TAG" = "$1" ] || { echo "ERROR: running tag '${RUNNING_TAG}' is not $1"; return 1; }
+            RUNNING_ID=$(container_image_id "$(docker compose ps -q "${SERVICE}")")
+            [ "$RUNNING_ID" = "$2" ] || { echo "ERROR: running image '${RUNNING_ID}' is not $2 ($1)"; return 1; }
           }
 
           wait_healthy() {
@@ -108,18 +115,15 @@ runs:
             return 1
           }
 
-          export DOCKER_IMAGE_TAG=${NEW_TAG}
-          docker compose pull "${SERVICE}" || { echo "ERROR: image pull failed (${NEW_TAG})"; exit 1; }
-
-          if ! recreate "${NEW_TAG}" || ! wait_healthy; then
+          if ! recreate "${NEW_TAG}" "${NEW_ID}" || ! wait_healthy; then
             echo "Deploy of ${NEW_TAG} failed, showing logs..."
             docker compose logs --tail=100 "${SERVICE}"
-            if [ -n "$PREV_TAG" ]; then
-              echo "Rolling back to ${PREV_TAG}..."
-              if recreate "${PREV_TAG}" && wait_healthy; then
-                echo "Rollback to ${PREV_TAG} healthy"
+            if [ -n "$PREV_ID" ]; then
+              echo "Rolling back to ${PREV_ID}..."
+              if recreate "${ROLLBACK_TAG}" "${PREV_ID}" && wait_healthy; then
+                echo "Rollback to ${PREV_ID} healthy"
               else
-                echo "ERROR: rollback to ${PREV_TAG} failed"
+                echo "ERROR: rollback to ${PREV_ID} failed"
                 docker compose logs --tail=100 "${SERVICE}"
               fi
             else
@@ -128,9 +132,12 @@ runs:
             exit 1
           fi
 
-          echo "${SERVICE} (${ENV}) deployment successful! (${NEW_TAG}, rollback: ${PREV_TAG:-none})"
+          echo "${SERVICE} (${ENV}) deployment successful! (${NEW_TAG} ${NEW_ID}, rollback: ${PREV_ID:-none})"
 
+          # 최초 배포면 예전에 남은 rollback 태그도 지운다
+          KEEP="${NEW_TAG}"
+          [ -n "$PREV_ID" ] && KEEP="${KEEP}|${ROLLBACK_TAG}"
           docker image prune -f
-          docker images "${IMAGE}" --format "{{.Tag}}" | grep -v -x -E "${NEW_TAG}|${PREV_TAG}" | xargs -r -I {} docker rmi "${IMAGE}:{}" 2>/dev/null || true
+          docker images "${IMAGE}" --format "{{.Tag}}" | grep -v -x -E "${KEEP}" | xargs -r -I {} docker rmi "${IMAGE}:{}" 2>/dev/null || true
           echo "Image cleanup completed"
           ) 9>/tmp/devine-deploy.lock
