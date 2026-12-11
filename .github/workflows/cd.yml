@@ -6,6 +6,7 @@ on:
     paths:
       - 'app/**'
       - 'Dockerfile'
+      - '.dockerignore'
       - 'requirements.txt'
       - '.github/workflows/cd.yml'
       - '.github/actions/deploy/**'
@@ -34,13 +35,14 @@ jobs:
     steps:
     - id: target
       env:
-        REF: ${{ github.ref_name }}
+        REF: ${{ github.ref }}
         INPUT_TAG: ${{ inputs.image_tag }}
       run: |
         # 배포 환경은 실행 브랜치로만 정한다 (main=prod, qa=qa). 다른 브랜치의 워크플로 파일로 배포하지 않기 위함
+        # 같은 이름의 태그(refs/tags/main)로 수동 실행해 브랜치 보호를 우회하지 않도록 전체 ref로 비교
         case "$REF" in
-          main) ENVIRONMENT=prod; PREFIX="" ;;
-          qa) ENVIRONMENT=qa; PREFIX="qa-" ;;
+          refs/heads/main) ENVIRONMENT=prod; PREFIX="" ;;
+          refs/heads/qa) ENVIRONMENT=qa; PREFIX="qa-" ;;
           *) echo "::error::CD는 main 또는 qa 브랜치에서만 실행할 수 있습니다 (현재: $REF)"; exit 1 ;;
         esac
         if [ -n "$INPUT_TAG" ]; then
