@@ -9,7 +9,6 @@ on:
       - '.dockerignore'
       - 'requirements.txt'
       - '.github/workflows/cd.yml'
-      - '.github/actions/deploy/**'
   workflow_dispatch:
     inputs:
       image_tag:
@@ -86,47 +85,36 @@ jobs:
       with:
         context: .
         push: true
-        tags: |
-          ${{ secrets.DOCKER_USERNAME }}/devine-ai:${{ needs.prepare.outputs.image_tag }}
-          ${{ secrets.DOCKER_USERNAME }}/devine-ai:${{ needs.prepare.outputs.environment == 'qa' && 'qa-latest' || 'latest' }}
+        tags: ${{ secrets.DOCKER_USERNAME }}/devine-ai:${{ needs.prepare.outputs.image_tag }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
 
   # 시크릿이 비어 있을 때 다른 서버로 넘어가지 않도록 환경별 job을 분리
+  # 운영(EC2): Environment prod 승인 후 OIDC + SSM으로 서버의 deploy.sh를 호출한다
   deploy-prod:
     needs: [ prepare, build ]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.environment == 'prod' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    uses: DeVine-2025/Devine_Deploy/.github/workflows/deploy-aws.yml@56695c3c10357c6884c6ad349cc8b4c580ce9e9a
+    with:
+      service: ai
+      image-tag: ${{ needs.prepare.outputs.image_tag }}
 
-    steps:
-    - uses: actions/checkout@v4
-    - uses: ./.github/actions/deploy
-      with:
-        ssh-host: ${{ secrets.EC2_HOST }}
-        ssh-username: ${{ secrets.EC2_USERNAME }}
-        ssh-key: ${{ secrets.EC2_SSH_KEY }}
-        ssh-port: ${{ secrets.EC2_SSH_PORT }}
-        environment: prod
-        service-name: ai
-        docker-image: ${{ secrets.DOCKER_USERNAME }}/devine-ai
-        image-tag: ${{ needs.prepare.outputs.image_tag }}
-        s3-bucket: ${{ secrets.S3_BUCKET_NAME }}
-
+  # QA(OCI): Bastion을 거쳐 서버의 deploy.sh를 호출한다. Devine_Deploy 워크플로는 검토된 커밋으로 고정
   deploy-qa:
     needs: [ prepare, build ]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.environment == 'qa' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-    - uses: ./.github/actions/deploy
-      with:
-        ssh-host: ${{ secrets.OCI_HOST }}
-        ssh-username: ${{ secrets.OCI_USERNAME }}
-        ssh-key: ${{ secrets.OCI_SSH_KEY }}
-        ssh-port: ${{ secrets.OCI_SSH_PORT }}
-        environment: qa
-        service-name: ai
-        docker-image: ${{ secrets.DOCKER_USERNAME }}/devine-ai
-        image-tag: ${{ needs.prepare.outputs.image_tag }}
-        s3-bucket: ${{ secrets.S3_BUCKET_NAME }}
+    uses: DeVine-2025/Devine_Deploy/.github/workflows/deploy-oci.yml@d872d70ce847ba638b6a248750f4c39999c703c6
+    with:
+      service: ai
+      image-tag: ${{ needs.prepare.outputs.image_tag }}
+    secrets:
+      OCI_CLI_USER: ${{ secrets.OCI_QA_CLI_USER }}
+      OCI_CLI_TENANCY: ${{ secrets.OCI_QA_CLI_TENANCY }}
+      OCI_CLI_FINGERPRINT: ${{ secrets.OCI_QA_CLI_FINGERPRINT }}
+      OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_QA_CLI_KEY_CONTENT }}
+      OCI_BASTION_ID: ${{ secrets.OCI_QA_BASTION_ID }}
+      OCI_DEPLOY_SSH_KEY: ${{ secrets.OCI_QA_DEPLOY_SSH_KEY }}
+      OCI_DEPLOY_KNOWN_HOSTS: ${{ secrets.OCI_QA_DEPLOY_KNOWN_HOSTS }}
