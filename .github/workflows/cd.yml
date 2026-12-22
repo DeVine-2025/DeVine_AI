@@ -101,6 +101,8 @@ jobs:
     with:
       service: ai
       image-tag: ${{ needs.prepare.outputs.image_tag }}
+    # Environment prod의 secret(AWS_DEPLOY_ROLE_ARN)은 inherit로만 재사용 워크플로에 넘어간다
+    secrets: inherit
 
   # QA(OCI): Bastion을 거쳐 서버의 deploy.sh를 호출한다. Devine_Deploy 워크플로는 검토된 커밋으로 고정
   deploy-qa:
