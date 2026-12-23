@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # 운영 배포 재사용 워크플로는 Devine_Deploy 변경과 맞춰 사람이 올린다
+      - dependency-name: "DeVine-2025/Devine_Deploy*"
