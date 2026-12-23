@@ -97,7 +97,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    uses: DeVine-2025/Devine_Deploy/.github/workflows/deploy-aws.yml@3f80ead405cc1a9f6e730cb2c94584c0041daf5d
+    uses: DeVine-2025/Devine_Deploy/.github/workflows/deploy-aws.yml@63a0a1c20429a6b28d45291f3f2bf3bb2d12a2df
     with:
       service: ai
       image-tag: ${{ needs.prepare.outputs.image_tag }}
