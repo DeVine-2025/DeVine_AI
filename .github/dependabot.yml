@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Devine_Deploy 재사용 워크플로(QA deploy-oci·운영 deploy-aws)는 Deploy 변경과 맞춰 사람이 올린다
+      - dependency-name: "DeVine-2025/Devine_Deploy*"
