@@ -9,5 +9,8 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
     ignore:
+      # 메이저는 배포 파이프라인을 정비할 때 사람이 문서를 확인하고 올린다. CI가 cd.yml을 실행하지 않아 PR 체크로 검증되지 않는다
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       # Devine_Deploy 재사용 워크플로(QA deploy-oci·운영 deploy-aws)는 Deploy 변경과 맞춰 사람이 올린다
       - dependency-name: "DeVine-2025/Devine_Deploy*"
