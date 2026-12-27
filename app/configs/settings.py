@@ -21,9 +21,9 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
 
     # Report orchestration: "provider:model", comma separated in fallback order
-    orchestration_feature_model: str = "openai:gpt-6-luna,gemini:gemini-3.5-flash-lite"
-    orchestration_insight_model: str = "openai:gpt-6-luna,gemini:gemini-3.5-flash-lite"
-    orchestration_switch_after_seconds: float = 45
+    orchestration_feature_model: str = "gemini:gemini-3.5-flash-lite,openai:gpt-6-luna"
+    orchestration_insight_model: str = "gemini:gemini-3.5-flash-lite,openai:gpt-6-luna"
+    orchestration_switch_after_seconds: float = 25
     orchestration_max_budget_usd: float = 0.08
 
     # Logging
