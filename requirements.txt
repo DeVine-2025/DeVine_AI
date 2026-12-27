@@ -2,6 +2,7 @@ fastapi>=0.124.0,<0.125.0
 uvicorn[standard]==0.51.0
 httpx==0.28.1
 
+anthropic==2.25.0
 openai==2.46.0
 gitpython==3.1.46
 requests==2.32.5

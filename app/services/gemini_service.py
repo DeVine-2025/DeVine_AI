@@ -1,9 +1,6 @@
-import re
-import json
 import logging
 from google import genai
 from google.genai import types, errors
-from json_repair import repair_json
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -12,6 +9,7 @@ from tenacity import (
 )
 from app.configs.settings import settings
 from app.errors.exceptions import GeminiException
+from app.llm.json_parser import parse_json_object
 from app.utils.webhook import discord_send_message
 
 logger = logging.getLogger(__name__)
@@ -198,37 +196,6 @@ class GeminiService:
     PRO_TOKEN_LIMIT = 2_000_000  # gemini-2.5-pro:   2M
     # gemini-2.0-flash: 4M (초과 시 모두 실패로 처리)
 
-    @staticmethod
-    def _parse_json_response(text: str) -> dict:
-        """JSON 응답 파싱 - 실패 시 복구 시도"""
-        # 1차: 직접 파싱 시도
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            pass
-
-        # 2차: json_repair로 복구 시도
-        try:
-            repaired = repair_json(text, return_objects=True)
-            if isinstance(repaired, dict):
-                logger.info("JSON 복구 성공 (json_repair)")
-                return repaired
-        except Exception:
-            pass
-
-        # 3차: 정규식으로 JSON 추출 후 복구 시도
-        json_match = re.search(r"\{[\s\S]*\}", text)
-        if json_match:
-            try:
-                repaired = repair_json(json_match.group(), return_objects=True)
-                if isinstance(repaired, dict):
-                    logger.info("JSON 복구 성공 (정규식 + json_repair)")
-                    return repaired
-            except Exception:
-                pass
-
-        raise GeminiException("Gemini 응답을 JSON으로 파싱할 수 없습니다")
-
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=10),
@@ -251,7 +218,7 @@ class GeminiService:
         text = response.text
         if not text:
             raise GeminiException("Gemini 응답이 비어있습니다 (Safety filter 또는 빈 응답)")
-        return self._parse_json_response(text), response.usage_metadata
+        return parse_json_object(text), response.usage_metadata
 
     async def _count_tokens(self, prompt: str) -> int:
         """프롬프트 토큰 수 측정"""

@@ -68,7 +68,7 @@ def mock_services():
         mock_dev_period = stack.enter_context(patch(f"{prefix}.get_development_period"))
         mock_identities = stack.enter_context(patch(f"{prefix}.get_user_author_identities_from_github"))
         mock_parse_url = stack.enter_context(patch(f"{prefix}.parse_repo_url"))
-        mock_gemini = stack.enter_context(patch(f"{prefix}.gemini_service.analyze_code", new_callable=AsyncMock))
+        mock_pipeline = stack.enter_context(patch(f"{prefix}.create_pipeline")).return_value.execute = AsyncMock()
         mock_callback_success = stack.enter_context(patch(f"{prefix}.callback_service.send_success", new_callable=AsyncMock))
         mock_callback_failure = stack.enter_context(patch(f"{prefix}.callback_service.send_failure", new_callable=AsyncMock))
         mock_embedding = stack.enter_context(patch(f"{prefix}.embedding_service.create_embedding", new_callable=AsyncMock))
@@ -93,14 +93,14 @@ def mock_services():
         }
         mock_all_contributors.return_value = {}
         mock_dev_period.return_value = "2024-01-01 ~ 2024-02-09"
-        mock_gemini.return_value = MOCK_ANALYSIS_RESULT
+        mock_pipeline.return_value = MagicMock(report=MOCK_ANALYSIS_RESULT)
         mock_embedding.return_value = MOCK_EMBEDDING_VECTOR
 
         yield {
             "github": mock_gh,
             "clone": mock_clone,
             "cleanup": mock_cleanup,
-            "gemini": mock_gemini,
+            "pipeline": mock_pipeline,
             "callback_success": mock_callback_success,
             "callback_failure": mock_callback_failure,
             "embedding": mock_embedding,
@@ -123,7 +123,7 @@ class TestAnalyzerEmbedding:
         mock_services["clone"].assert_called_once()
 
         # 검증 2: AI 분석 실행
-        mock_services["gemini"].assert_called_once()
+        mock_services["pipeline"].assert_called_once()
 
         # 검증 3: 리포트 콜백 전송
         mock_services["callback_success"].assert_called_once_with(
@@ -175,7 +175,7 @@ class TestAnalyzerEmbedding:
         """메인 분석 실패 시 임베딩은 실행되지 않아야 함"""
 
         # AI 분석을 실패하도록 설정
-        mock_services["gemini"].side_effect = Exception("Gemini API 오류")
+        mock_services["pipeline"].side_effect = Exception("LLM API 오류")
 
         # 실행
         await analyzer_service.analyze_and_callback(mock_request)
@@ -185,7 +185,7 @@ class TestAnalyzerEmbedding:
             callback_url=mock_request.callbackUrl,
             detail_report_id=mock_request.detailReportId,
             main_report_id=mock_request.mainReportId,
-            error_message="Gemini API 오류"
+            error_message="LLM API 오류"
         )
 
         # 검증 2: 임베딩은 호출되지 않음

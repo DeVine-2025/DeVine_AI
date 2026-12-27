@@ -176,6 +176,10 @@ docker run -p 8000:8000 --env-file .env devine-ai
 | `GEMINI_API_KEY` | Google Gemini API 키 |
 | `OPENAI_API_KEY` | OpenAI API 키 |
 | `EMBEDDING_MODEL` | 임베딩 모델 (기본: `text-embedding-3-small`) |
+| `ORCHESTRATION_FEATURE_MODEL` | 1단계 기능 분석 모델. `provider:model` 형식, 쉼표로 여러 개를 적으면 앞 모델이 실패할 때 다음 모델 사용 (기본: `gemini:gemini-3.5-flash-lite,openai:gpt-6-luna`) |
+| `ORCHESTRATION_INSIGHT_MODEL` | 2단계 인사이트 모델. 형식과 기본값은 위와 같음 |
+| `ORCHESTRATION_SWITCH_AFTER_SECONDS` | 앞 모델의 응답이 이 시간(초)을 넘기면 다음 모델로 전환. 단계마다 적용 (기본: `25`) |
+| `ANTHROPIC_API_KEY` | Claude API 키 (`claude:` 모델을 쓸 때만 필요) |
 | `TEMP_DIR` | Git 클론 임시 디렉토리 (기본: `./temp`) |
 | `LOG_LEVEL` | 로그 레벨 (기본: `INFO`) |
 | `DEBUG` | 디버그 모드 (기본: `false`) |
