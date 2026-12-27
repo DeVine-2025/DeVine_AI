@@ -13,6 +13,8 @@ from app.services.orchestration.schemas.insight_schema import INSIGHT_SCHEMA
 from app.services.orchestration.validators.path_validator import PathValidator
 from app.utils.code_outliner import compress_diff_block, is_signature_line
 from app.utils.diff_budgeter import budget_commit_messages
+from app.services.git_service import get_all_contributors_summary
+from app.utils.work_summary import summarize_author_work, summarize_other_contributors
 from .report_contract import REPORT_SCHEMA
 
 
@@ -85,6 +87,8 @@ async def test_real_repository_produces_report_matching_existing_contract(repo, 
     assert report["detail"]["infraAndDevOps"]["keyFiles"] == [".github/workflows/ci.yml"]
     assert "PYTHON, DOCKER" in feature_llm.request.prompt
     assert "def run()" in feature_llm.request.prompt
+    assert "- src: +2줄 (app.py +2)" in feature_llm.request.prompt
+    assert "(다른 기여자 없음)" in feature_llm.request.prompt
     assert "implemented 값" in insight_llm.request.prompt
     assert "capabilities 값" in insight_llm.request.prompt
 
@@ -154,6 +158,48 @@ def test_big_file_keeps_every_method_name_within_limit():
     result = compress_diff_block("Big.java", code, 6000)
     assert len(result) <= 6000
     assert all(f"handle{i}(" in result for i in range(60))
+
+
+def test_other_contributors_include_their_folders_and_commits(repo):
+    def commit(message):
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=mate", "-c", "user.email=mate@example.com", "commit", "-m", message],
+            cwd=repo, check=True, capture_output=True,
+        )
+
+    (repo / "src/old").mkdir()
+    (repo / "src/old/calendar.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (repo / "package-lock.json").write_text("{}\n" * 50, encoding="utf-8")
+    commit("feat: 캘린더 추가 | 월간 보기")
+    (repo / "src/old").rename(repo / "src/calendar")
+    commit("chore: 폴더 이동")
+
+    contributors = get_all_contributors_summary(str(repo), exclude_author="tester")
+    assert list(contributors) == ["mate"]
+    assert contributors["mate"]["commits"] == 2
+    assert "package-lock.json" not in contributors["mate"]["files"]
+
+    summary = summarize_other_contributors(contributors)
+    assert "- mate: 2커밋" in summary
+    assert "커밋: feat: 캘린더 추가 | 월간 보기 / chore: 폴더 이동" in summary
+
+
+def test_author_work_lists_biggest_existing_areas_first():
+    def change(added):
+        return {"totalAdded": added}
+
+    summary = summarize_author_work(
+        {
+            "src/diary/Detail.tsx": change(358), "src/diary/Write.tsx": change(227), "src/login/Login.tsx": change(30),
+            "src/removed/Old.tsx": change(900), "package.json": change(700), "src/diary/Detail.stories.tsx": change(500),
+        },
+        {"src/diary/Detail.tsx", "src/diary/Write.tsx", "src/login/Login.tsx", "package.json", "src/diary/Detail.stories.tsx"},
+    )
+    assert summary.splitlines() == [
+        "- src/diary: +585줄 (Detail.tsx +358, Write.tsx +227)",
+        "- src/login: +30줄 (Login.tsx +30)",
+    ]
 
 
 def test_commit_messages_are_capped_and_keep_latest_first():

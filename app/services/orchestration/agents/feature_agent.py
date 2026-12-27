@@ -44,6 +44,7 @@ class FeatureAgent:
         available_techstacks: list = None,
         change_metadata: str = "",
         infra_changes: str = "",
+        author_work: str = "",
     ) -> LlmResult:
         """
         Stage 1 분석 실행
@@ -64,6 +65,7 @@ class FeatureAgent:
             other_contributors=other_contributors,
             change_metadata=change_metadata,
             infra_changes=infra_changes,
+            author_work=author_work,
             available_techstacks=available_techstacks,
         )
 

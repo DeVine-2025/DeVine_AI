@@ -29,6 +29,7 @@ from app.utils.tree_builder import build_project_tree, get_all_relative_file_pat
 from app.utils.text_processor import extract_embedding_text
 from app.errors.exceptions import AuthorMatchException
 from app.services.orchestration.factory import create_pipeline
+from app.utils.work_summary import summarize_author_work, summarize_other_contributors
 from app.utils.diff_budgeter import budget_commit_messages, budget_file_changes_v3, budget_tree_structure
 from app.utils.metadata_extractor import extract_change_metadata
 
@@ -233,10 +234,8 @@ class AnalyzerService:
         business_diff, infra_diff, _ = budget_file_changes_v3(contributor_changes["files"])
 
         other_contributors = get_all_contributors_summary(dir_path, exclude_author=author_name, exclude_emails=author_emails)
-        other_contributors_str = "\n".join([
-            f"- {name}: {data['commits']}커밋"
-            for name, data in other_contributors.items()
-        ][:10])
+        other_contributors_str = summarize_other_contributors(other_contributors)
+        author_work = summarize_author_work(contributor_changes["files"], valid_paths)
 
         development_period = get_development_period(dir_path)
 
@@ -259,6 +258,7 @@ class AnalyzerService:
             "infra_changes": infra_diff,
             "change_metadata": change_meta["summary_text"],
             "other_contributors": other_contributors_str,
+            "author_work": author_work,
             "development_period": development_period,
             "available_techstacks": available_techstacks,
         }
@@ -284,6 +284,7 @@ class AnalyzerService:
             commit_messages=ctx["commit_messages"],
             file_changes=ctx["file_changes"],
             other_contributors=ctx["other_contributors"],
+            author_work=ctx["author_work"],
             total_files=ctx["total_files"],
             total_lines=ctx["total_lines"],
             development_period=ctx["development_period"],

@@ -14,6 +14,9 @@ FEATURE_EXTRACTION_PROMPT = """당신은 개발자의 Git 커밋 히스토리와
 ## 전체 변경 규모 및 통계 메타데이터 (Scale & Scope)
 {change_metadata}
 
+## {author_name} 개발자의 작업량 상위 영역 (추가한 줄 수 순)
+{author_work}
+
 ## 감지된 기술 스택
 {tech_stack}
 
@@ -51,6 +54,7 @@ FEATURE_EXTRACTION_PROMPT = """당신은 개발자의 Git 커밋 히스토리와
    - 카테고리 수: **최대 3~4개**로 엄격히 제한하십시오.
    - 카테고리당 기능 수: **최대 2~3개**로 제한하십시오.
    - **codeLocation 경로 엄격성**: 기능당 **가장 핵심적인 1~3개의 실제 코드 파일 경로만** 기재하십시오. (아이콘, 단순 CSS, 락파일은 배제하고 컴포넌트/훅/API/비즈니스로직 파일 위주로 선정)
+   - **누락 방지**: '작업량 상위 영역'의 기능이 빠지지 않게 하십시오. 수량 상한 때문에 다 담을 수 없으면 작업량이 많은 영역을 먼저 다루고, 서로 다른 화면이나 도메인은 하나로 뭉뚱그리지 마십시오.
    - 전체 리포트에 포함되는 총 코드 경로는 **15~25개 내외로 집중**하십시오.
 
 4. **기술 스택 (techstacks)**:
@@ -59,7 +63,7 @@ FEATURE_EXTRACTION_PROMPT = """당신은 개발자의 Git 커밋 히스토리와
 
 5. **본인 vs 타인 기여 구분 (projectSummary)**:
    - implemented: {author_name} 개발자가 직접 구현한 기능 3~4개
-   - notImplemented: 저장소에 존재하지만 다른 기여자가 구현한 기능 최대 3개. 저장소에 없는 기술이나 미개발 항목은 적지 마십시오.
+   - notImplemented: 다른 기여자가 구현한 기능 최대 3개. '다른 기여자 현황'의 작업 폴더와 커밋에서 확인되는 것만 적으십시오. 확인되는 기능이 있으면 비워 두지 말고, 저장소에 없는 서버나 인프라를 추측해서 적지 마십시오.
 
 6. **핵심 구현과 코드 인사이트**:
    - keyImplementations: 2~3개, 각 항목에 capabilities 2~3개
@@ -86,6 +90,7 @@ def get_feature_analysis_prompt(
     other_contributors: str,
     change_metadata: str = "",
     infra_changes: str = "",
+    author_work: str = "",
     available_techstacks: list = None,
 ) -> str:
     return FEATURE_EXTRACTION_PROMPT.format(
@@ -102,7 +107,8 @@ def get_feature_analysis_prompt(
         commit_messages=commit_messages,
         file_changes=file_changes,
         infra_changes=infra_changes or "(인프라 및 환경 설정 파일 변경 내역 없음)",
-        other_contributors=other_contributors,
+        other_contributors=other_contributors or "(다른 기여자 없음)",
+        author_work=author_work or "(집계된 내용 없음)",
         available_techstacks=", ".join(available_techstacks or []) or "(제공되지 않음)",
         change_metadata=change_metadata or "(메타데이터 없음)",
     )

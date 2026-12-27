@@ -6,7 +6,6 @@ import subprocess
 import requests
 import uuid
 from typing import Dict, List, Optional, Set, Tuple
-from collections import Counter
 from datetime import datetime
 from app.errors.exceptions import GitCloneException, GitAuthException, RepoNotFoundException
 
@@ -371,6 +370,9 @@ IGNORED_DIFF_EXTENSIONS = {
 }
 
 
+IGNORED_CONTRIBUTOR_FILES = (*IGNORED_DIFF_EXTENSIONS, "package-lock.json", "pnpm-lock.yaml")
+
+
 def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
     try:
         diff_result = subprocess.run(
@@ -539,9 +541,10 @@ def get_development_period(dir_path: str) -> str:
 
 
 def get_all_contributors_summary(dir_path: str, exclude_author: str = None, exclude_emails: List[str] = None) -> dict:
+    """본인을 뺀 기여자별 커밋 수, 파일별 추가 줄 수, 커밋 제목(최신순)"""
     try:
         result = subprocess.run(
-            ["git", "shortlog", "-sne", "--no-merges", "--use-mailmap"],
+            ["git", "-c", "core.quotepath=off", "log", "--no-merges", "--numstat", "--format=%x01%aN%x02%aE%x02%s"],
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -552,28 +555,36 @@ def get_all_contributors_summary(dir_path: str, exclude_author: str = None, excl
         if result.returncode != 0:
             return {}
 
-        exclude_emails_lower = [e.lower() for e in exclude_emails] if exclude_emails else []
+        exclude_emails_lower = {e.lower() for e in exclude_emails or []}
 
         contributors = {}
-        for line in result.stdout.strip().split("\n"):
-            if not line:
+        for block in result.stdout.split("\x01")[1:]:
+            header, _, numstat = block.partition("\n")
+            name, email, subject = header.split("\x02", 2)
+            if exclude_author and name.lower() == exclude_author.lower():
                 continue
-            parts = line.strip().split("\t")
-            if len(parts) >= 2:
-                count = int(parts[0].strip())
-                author_info = parts[1]
-                author_name = author_info.split("<")[0].strip()
+            if email.lower() in exclude_emails_lower:
+                continue
 
-                email_match = re.search(r'<(.+?)>', author_info)
-                author_email_parsed = email_match.group(1) if email_match else ""
-
-                if exclude_author and author_name.lower() == exclude_author.lower():
+            contributor = contributors.setdefault(name, {"commits": 0, "files": {}, "subjects": []})
+            contributor["commits"] += 1
+            contributor["subjects"].append(subject)
+            for line in numstat.splitlines():
+                columns = line.split("\t", 2)
+                if len(columns) != 3:
                     continue
-                if exclude_emails_lower and author_email_parsed.lower() in exclude_emails_lower:
+                added, _, path = columns
+                if not added.isdigit() or path.lower().endswith(IGNORED_CONTRIBUTOR_FILES):
                     continue
-
-                contributors[author_name] = {"commits": count}
+                path = _renamed_to(path)
+                contributor["files"][path] = contributor["files"].get(path, 0) + int(added)
 
         return contributors
     except Exception:
         return {}
+
+
+def _renamed_to(path: str) -> str:
+    """numstat의 'src/{a => b}/c.ts', 'a.ts => b.ts' 표기를 바뀐 뒤 경로로 바꾼다."""
+    path = re.sub(r"\{.*? => (.*?)\}", r"\1", path)
+    return path.split(" => ")[-1].replace("//", "/")

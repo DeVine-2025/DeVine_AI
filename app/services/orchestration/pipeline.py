@@ -71,6 +71,7 @@ class OrchestrationPipeline:
         available_techstacks: Optional[List[str]] = None,
         change_metadata: str = "",
         infra_changes: str = "",
+        author_work: str = "",
     ) -> OrchestrationResult:
         start_time = time.time()
         metrics = OrchestrationMetrics()
@@ -79,7 +80,7 @@ class OrchestrationPipeline:
 
         self.cost_guard.check(sum(map(len, (
             tech_stack, tree_structure, commit_messages, file_changes,
-            infra_changes, change_metadata, other_contributors,
+            infra_changes, change_metadata, other_contributors, author_work,
         ))))
 
         # -------------------------------------------------------------
@@ -103,6 +104,7 @@ class OrchestrationPipeline:
             available_techstacks=available_techstacks,
             change_metadata=change_metadata,
             infra_changes=infra_changes,
+            author_work=author_work,
         )
         metrics.stage1_elapsed_sec = round(time.time() - stage1_start, 2)
         metrics.stage1_model = stage1.model
