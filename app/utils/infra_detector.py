@@ -48,7 +48,7 @@ def is_infra_file(file_path: str) -> bool:
     ext = os.path.splitext(filename)[1]
 
     # 1. 파일명 정확 일치 (예: Dockerfile, package.json, build.sh)
-    if filename in INFRA_EXACT_NAMES or filename.startswith("dockerfile"):
+    if filename in INFRA_EXACT_NAMES or filename.startswith(("dockerfile", "docker-compose")):
         return True
 
     # 2. 인프라 폴더 (예: .github/workflows/, iac/, aws/). 저장소 안쪽의 같은 이름 폴더에 있는 소스 코드는 기능으로 본다

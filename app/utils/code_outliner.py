@@ -12,7 +12,7 @@ Code Outliner (구조적 구문 압축기)
 import logging
 import re
 from itertools import groupby
-from typing import List
+from typing import List, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,8 @@ SIGNATURE_PATTERNS = [
     re.compile(r"^\s*(export\s+)?(default\s+)?(class|interface|type|enum)\s+[A-Za-z0-9_]+"),
     re.compile(r"^\s*(export\s+)?(const|let|var)\s+[A-Za-z0-9_]+\s*=\s*(async\s*)?\("),
     re.compile(r"^\s*(export\s+)?(const|let|var)\s+[A-Za-z0-9_]+\s*:\s*[A-Za-z0-9_<>[\]]+\s*="),
+    # Express 등 콜백 방식 라우트: router.get('/items', ...)
+    re.compile(r"^[\w$]+\.(?:get|post|put|patch|delete|all|use|route)\(\s*['\"`]/"),
     # Java / Kotlin / Rust 타입과 함수
     re.compile(rf"^(?:{_MODIFIER}\s+)*(?:class|interface|record|enum|object|struct|trait|fun|fn)\s+[A-Za-z_<]"),
     re.compile(r"^(?:unsafe\s+)?impl\b[^=;]*\{"),
@@ -69,8 +71,8 @@ def is_signature_line(line: str) -> bool:
     return any(pat.search(head) for pat in SIGNATURE_PATTERNS)
 
 
-def _keep_order(lines: List[str]) -> List[int]:
-    """헤더, 추가한 시그니처, 그 주변과 반환문, 나머지(들여쓰기가 얕은 줄부터) 순. 같은 순위는 파일 양 끝부터 고른다."""
+def _keep_order(lines: List[str]) -> Tuple[List[int], List[int], List[int]]:
+    """(헤더, 추가한 시그니처, 그 주변 순 / 나머지를 들여쓰기가 얕은 순 / 나머지를 순서대로). 같은 순위는 파일 양 끝부터 고른다."""
     ranked = []
     remaining_context = 0
     in_deleted = False
@@ -79,7 +81,8 @@ def _keep_order(lines: List[str]) -> List[int]:
         indent = 0
         if line.startswith(("===", "[", "+추가:", "-삭제:")):
             rank = 0
-            in_deleted = line.startswith("-삭제:")
+            if line.startswith(("+추가:", "-삭제:")):
+                in_deleted = line.startswith("-")
         elif stripped.startswith("@") and is_signature_line(line):
             # 경로나 이름이 담긴 어노테이션만 먼저 남긴다 (예: @GetMapping("/reports"))
             rank = 2 if '"' in stripped or "'" in stripped else 3
@@ -96,7 +99,13 @@ def _keep_order(lines: List[str]) -> List[int]:
         else:
             continue
         ranked.append((rank, indent, min(index, len(lines) - 1 - index), index))
-    return [item[-1] for item in sorted(ranked)]
+    ranked.sort()
+    rest = [item for item in ranked if item[0] == 3]
+    return (
+        [item[-1] for item in ranked if item[0] < 3],
+        [item[-1] for item in rest],
+        [item[-1] for item in sorted(rest, key=lambda item: item[2])],
+    )
 
 
 def compress_diff_block(file_path: str, diff_text: str, target_max_chars: int = 6000) -> str:
@@ -110,12 +119,21 @@ def compress_diff_block(file_path: str, diff_text: str, target_max_chars: int = 
 
     kept = [False] * len(lines)
     used = MARKER_CHARS
-    for index in _keep_order(lines):
-        splits_gap = 0 < index < len(lines) - 1 and not kept[index - 1] and not kept[index + 1]
-        cost = len(lines[index]) + 1 + (MARKER_CHARS if splits_gap else 0)
-        if used + cost <= target_max_chars:
-            kept[index] = True
-            used += cost
+
+    def fill(indexes: List[int], limit: int) -> None:
+        nonlocal used
+        for index in indexes:
+            gaps_after = (index > 0 and not kept[index - 1]) + (index < len(lines) - 1 and not kept[index + 1])
+            cost = len(lines[index]) + 1 + MARKER_CHARS * (gaps_after - 1)
+            if not kept[index] and used + cost <= limit:
+                kept[index] = True
+                used += cost
+
+    important, shallow, in_place = _keep_order(lines)
+    fill(important, target_max_chars)
+    # 남은 자리의 절반은 얕은 줄로 전체 구조를, 나머지는 이어지는 원문으로 내용을 보여준다
+    fill(shallow, (used + target_max_chars) // 2)
+    fill(in_place, target_max_chars)
 
     output: List[str] = []
     for keep, group in groupby(zip(kept, lines), key=lambda item: item[0]):

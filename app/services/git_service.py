@@ -374,6 +374,16 @@ IGNORED_DIFF_EXTENSIONS = {
 IGNORED_CONTRIBUTOR_FILES = (*IGNORED_DIFF_EXTENSIONS, "package-lock.json", "pnpm-lock.yaml")
 
 
+def _new_path(diff_header: str) -> Optional[str]:
+    """'diff --git a/경로 b/경로'에서 바뀐 뒤 경로를 꺼낸다."""
+    paths = diff_header.removeprefix("diff --git ")
+    middle = len(paths) // 2
+    old, new = paths[:middle], paths[middle + 1:]
+    if old[2:] == new[2:]:
+        return new[2:]
+    return paths.rpartition(" b/")[2] if " b/" in paths else None
+
+
 def iter_commit_diffs(dir_path: str, commit_hashes: List[str]) -> Iterator[Tuple[str, List[dict]]]:
     """커밋별 (해시, 파일 변경 목록)을 받은 순서대로 돌려준다. git은 한 번만 실행하고 출력을 흘려 읽는다."""
     if not commit_hashes:
@@ -403,8 +413,7 @@ def iter_commit_diffs(dir_path: str, commit_hashes: List[str]) -> Iterator[Tuple
                     yield commit_hash, files
                 commit_hash, files, current = line[1:], [], None
             elif line.startswith("diff --git"):
-                parts = line.split(" b/")
-                path = parts[-1] if len(parts) > 1 else None
+                path = _new_path(line)
                 current = None
                 if path and os.path.splitext(path)[1].lower() not in IGNORED_DIFF_EXTENSIONS:
                     current = {"path": path, "added": [], "deleted": [], "renamed": False}

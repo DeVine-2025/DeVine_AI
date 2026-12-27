@@ -66,6 +66,13 @@ def test_yaml_uses_the_remaining_limit_from_both_ends():
     assert ":module0:" in result and ":module99:" in result
 
 
+def test_nested_yaml_commands_are_kept():
+    text = "\n".join(f"      - name: step {i}\n        run: npm run task-{i} -- --workspace packages/app-{i} --ci --verbose" for i in range(100))
+    result = compress_diff_block("ci.yml", text, 4500)
+    assert len(result) <= 4500
+    assert result.count("run: npm") >= 15
+
+
 def test_long_lines_do_not_empty_the_block():
     text = "\n".join(f"key{i}: " + "값" * 5000 for i in range(20))
     result = compress_diff_block("data.txt", text, 6000)
@@ -139,7 +146,7 @@ def test_tracked_files_in_excluded_folder_names_and_korean_names_are_kept(git_re
     path, _, commit = git_repo
     commit("feat: 추가", {
         "src/env/loader.py": "a = 1\n", "vendor/custom.py": "a = 1\n", "build/tool.py": "a = 1\n",
-        "docs/설계.md": "# 설계\n", "src/logo.svg": "<svg/>\n", "node_modules/x/index.js": "x\n" * 900,
+        "docs/설계.md": "# 설계\n", "plan b/공백 이름.py": "a = 1\n", "src/logo.svg": "<svg/>\n", "node_modules/x/index.js": "x\n" * 900,
     })
     (path / "untracked.py").write_text("a = 1\n", encoding="utf-8")
     valid = get_all_relative_file_paths(str(path))
@@ -147,7 +154,7 @@ def test_tracked_files_in_excluded_folder_names_and_korean_names_are_kept(git_re
     assert not {"src/logo.svg", "untracked.py"} & valid
 
     files = changes_of(path)["files"]
-    assert "docs/설계.md" in files
+    assert {"docs/설계.md", "plan b/공백 이름.py"} <= files.keys()
     summary = summarize_author_work(files, valid)
     assert "src/env" in summary and "docs" in summary
     assert "node_modules" not in summary
@@ -170,6 +177,7 @@ def test_tracked_files_in_excluded_folder_names_and_korean_names_are_kept(git_re
     (".github/actions/setup/index.js", True),
     (".github/ISSUE_TEMPLATE/feature.md", False),
     ("Dockerfile.dev", True),
+    ("docker-compose.prod.yml", True),
 ])
 def test_infra_files_are_told_apart_from_features(path, expected):
     assert is_infra_file(path) is expected

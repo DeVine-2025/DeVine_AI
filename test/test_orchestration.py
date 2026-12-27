@@ -147,6 +147,8 @@ def test_feature_without_valid_path_stays_empty():
     ("    private final Clock clock = Clock.systemUTC();", False),
     ("    reportRepository.save(report);", False),
     ("    items.forEach((item) => {", False),
+    ("router.get('/items/:id', async (req, res) => {", True),
+    ("    const value = cache.get('key');", False),
 ])
 def test_signature_lines(line, expected):
     assert is_signature_line(line) is expected
