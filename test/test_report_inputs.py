@@ -198,8 +198,44 @@ def test_moved_files_keep_their_work_amount(git_repo):
     assert summary == "- src/diary: +300줄 (DiaryPage.tsx +300)"
 
 
-def test_rename_there_and_back_does_not_loop():
-    assert summarize_author_work({"a.py": {"totalAdded": 5}}, {"c.py"}, {"a.py": "b.py", "b.py": "a.py"}) == ""
+def work_summary_of(path):
+    return summarize_author_work(
+        changes_of(path)["files"], get_all_relative_file_paths(str(path)), get_rename_history(str(path)))
+
+
+def test_new_file_of_a_teammate_on_the_old_path_is_not_counted_as_mine(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/Page.tsx": "".join(f"line {i}\n" for i in range(300))})
+    git("mv", "src/Page.tsx", "src/Diary.tsx")
+    commit("refactor: 이동", author="mate")
+    commit("feat: 새 페이지", {"src/Page.tsx": "mate = 1\n"}, author="mate")
+    assert work_summary_of(path) == "- src: +300줄 (Diary.tsx +300)"
+
+    commit("fix: 새 페이지 수정", {"src/Page.tsx": "mate = 1\nmine = 2\n"})
+    assert work_summary_of(path) == "- src: +301줄 (Diary.tsx +300, Page.tsx +1)"
+
+
+def test_file_moved_there_and_back_keeps_its_work(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.tsx": "".join(f"line {i}\n" for i in range(50))})
+    for old, new in (("src/A.tsx", "src/B.tsx"), ("src/B.tsx", "src/A.tsx")):
+        git("mv", old, new)
+        commit("refactor: 이동")
+    assert work_summary_of(path) == "- src: +50줄 (A.tsx +50)"
+
+
+def test_edit_on_the_old_path_in_another_branch_follows_the_move(git_repo):
+    path, git, commit = git_repo
+    lines = [f"line {i}\n" for i in range(50)]
+    commit("feat: 추가", {"src/A.tsx": "".join(lines)}, author="mate")
+    git("branch", "work")
+    git("mv", "src/A.tsx", "src/B.tsx")
+    commit("refactor: 이동", author="mate")
+    git("checkout", "work")
+    commit("feat: 옛 경로에서 작업", {"src/A.tsx": "".join(lines) + "mine\n"})
+    git("checkout", "-")
+    git("-c", "user.name=mate", "-c", "user.email=mate@example.com", "merge", "work", "-m", "merge")
+    assert work_summary_of(path) == "- src: +1줄 (B.tsx +1)"
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import stat
@@ -9,6 +10,9 @@ import uuid
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 from datetime import datetime
 from app.errors.exceptions import GitCloneException, GitAuthException, RepoNotFoundException
+from app.utils.rename_history import RenameHistory
+
+logger = logging.getLogger(__name__)
 
 
 def mask_token_in_message(message: str, token: str = None) -> str:
@@ -471,8 +475,10 @@ def analyze_contributor_changes(
             file_changes[path]["totalAdded"] += len(file["added"])
             file_changes[path]["totalDeleted"] += len(file["deleted"])
             file_changes[path]["changes"].append({
+                "commit": commit_hash,
                 "date": commit["date"][:10],
                 "message": commit["message"],
+                "addedCount": len(file["added"]),
                 "added": file["added"][:max_added_lines],
                 "deleted": file["deleted"][:max_deleted_lines]
             })
@@ -592,23 +598,30 @@ def get_all_contributors_summary(dir_path: str, exclude_author: str = None, excl
         return {}
 
 
-def get_rename_history(dir_path: str) -> Dict[str, str]:
-    """전체 기록에서 옮기거나 이름을 바꾼 파일의 {이전 경로: 바뀐 경로}. 같은 경로가 여러 번이면 최신 것을 쓴다."""
-    try:
-        result = subprocess.run(
-            ["git", "log", "-M", "--diff-filter=R", "--name-status", "-z", "--format="],
+def get_rename_history(dir_path: str) -> RenameHistory:
+    """모든 기여자가 옮기거나 이름을 바꾼 기록을 읽는다."""
+    def log(*options: str) -> str:
+        return subprocess.run(
+            ["git", "log", *options],
             capture_output=True,
             text=True,
             encoding='utf-8',
             errors='replace',
             cwd=dir_path
-        )
-        renames: Dict[str, str] = {}
-        for old, new in re.findall(r"(?:^|\0)\s*R\d+\0([^\0]+)\0([^\0]+)(?=\0|$)", result.stdout):
-            renames.setdefault(old, new)
-        return renames
-    except Exception:
-        return {}
+        ).stdout
+
+    history = RenameHistory()
+    try:
+        history.positions = {commit: index for index, commit in enumerate(log("--format=%H").split())}
+        for block in log("-M", "--diff-filter=R", "--name-status", "-z", "--format=%x01%H").split("\x01")[1:]:
+            commit_hash, _, changes = block.partition("\0")
+            fields = changes.lstrip("\n").split("\0")
+            for _, old, new in zip(fields[::3], fields[1::3], fields[2::3]):
+                history.renames.setdefault(old, []).append((history.positions[commit_hash], new))
+    except Exception as e:
+        logger.warning(f"파일 이동 기록을 읽지 못해 현재 경로만 집계합니다: {e}")
+        return RenameHistory()
+    return history
 
 
 def _renamed_to(path: str) -> str:

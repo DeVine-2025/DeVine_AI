@@ -3,6 +3,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, Optional, Set
 
 from app.utils.infra_detector import is_infra_file
+from app.utils.rename_history import RenameHistory
 
 NON_FEATURE_MARKERS = (".stories.", ".config.")
 GENERATED_DIRS = {"node_modules", ".next", "__pycache__", ".venv", "venv"}
@@ -23,16 +24,6 @@ def _group_by_directory(lines_by_path: Dict[str, int]) -> list:
     return sorted(areas.items(), key=lambda area: sum(area[1].values()), reverse=True)
 
 
-def _current_path(path: str, valid_paths: Set[str], renames: Dict[str, str]) -> Optional[str]:
-    seen = set()
-    while path not in valid_paths:
-        if path in seen or path not in renames:
-            return None
-        seen.add(path)
-        path = renames[path]
-    return path
-
-
 def _is_generated(path: str) -> bool:
     folders = path.split("/")[:-1]
     return bool(folders) and (folders[0] in GENERATED_ROOT_DIRS or not GENERATED_DIRS.isdisjoint(folders))
@@ -45,17 +36,19 @@ def summarize_directories(paths: Iterable[str]) -> str:
 
 
 def summarize_author_work(
-    files: Dict[str, Any], valid_paths: Set[str], renames: Optional[Dict[str, str]] = None
+    files: Dict[str, Any], valid_paths: Set[str], history: Optional[RenameHistory] = None
 ) -> str:
     """본인이 많이 작성한 폴더와 파일을 줄 수 순으로 요약한다. 옮긴 파일은 현재 경로로 합치고, 없어진 파일은 뺀다."""
     lines_by_path: Dict[str, int] = {}
+    history = history or RenameHistory()
     for original, data in files.items():
-        path = _current_path(original, valid_paths, renames or {})
-        if path is None or data["totalAdded"] <= 0 or is_infra_file(path) or _is_generated(path):
-            continue
-        if any(marker in path for marker in NON_FEATURE_MARKERS):
-            continue
-        lines_by_path[path] = lines_by_path.get(path, 0) + data["totalAdded"]
+        for change in data["changes"]:
+            path = history.current_path(original, change["commit"], valid_paths)
+            if path is None or not change["addedCount"] or is_infra_file(path) or _is_generated(path):
+                continue
+            if any(marker in path for marker in NON_FEATURE_MARKERS):
+                continue
+            lines_by_path[path] = lines_by_path.get(path, 0) + change["addedCount"]
 
     summary = []
     for directory, names in _group_by_directory(lines_by_path)[:MAX_AREAS]:

@@ -189,7 +189,7 @@ def test_other_contributors_include_their_folders_and_commits(repo):
 
 def test_author_work_lists_biggest_existing_areas_first():
     def change(added):
-        return {"totalAdded": added}
+        return {"changes": [{"commit": "c1", "addedCount": added}]}
 
     summary = summarize_author_work(
         {
