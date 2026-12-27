@@ -60,7 +60,6 @@ def mock_services():
         mock_tech = stack.enter_context(patch(f"{prefix}.detect_tech_stack"))
         mock_files = stack.enter_context(patch(f"{prefix}.get_code_files"))
         mock_lines = stack.enter_context(patch(f"{prefix}.count_lines"))
-        mock_test_files = stack.enter_context(patch(f"{prefix}.count_test_files"))
         mock_commit_count = stack.enter_context(patch(f"{prefix}.get_commit_count"))
         mock_commit_history = stack.enter_context(patch(f"{prefix}.get_commit_history"))
         mock_contributor = stack.enter_context(patch(f"{prefix}.analyze_contributor_changes"))
@@ -83,7 +82,6 @@ def mock_services():
         mock_tech.return_value = {"JavaScript": ["React", "Node.js"]}
         mock_files.return_value = ["file1.js", "file2.js"]
         mock_lines.return_value = 100
-        mock_test_files.return_value = 5
         mock_commit_count.return_value = 100
         mock_commit_history.return_value = [{"hash": "abc123", "message": "test commit"}]
         mock_contributor.return_value = {

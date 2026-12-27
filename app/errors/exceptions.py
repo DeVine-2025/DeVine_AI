@@ -26,11 +26,6 @@ class AnalysisException(AppException):
         super().__init__(500, "ANALYSIS_FAILED", message)
 
 
-class GeminiException(AppException):
-    def __init__(self, message: str = "Gemini API 호출 실패"):
-        super().__init__(500, "GEMINI_API_FAILED", message)
-
-
 class CallbackException(AppException):
     def __init__(self, message: str = "콜백 전송 실패"):
         super().__init__(500, "CALLBACK_FAILED", message)

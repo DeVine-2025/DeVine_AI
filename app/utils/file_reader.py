@@ -102,22 +102,3 @@ def count_lines(file_path: str) -> int:
             return sum(1 for _ in f)
     except Exception:
         return 0
-
-
-def count_test_files(dir_path: str) -> int:
-    all_files = get_all_files(dir_path)
-    test_count = 0
-
-    test_patterns = [
-        "test_", "_test.", ".test.", ".spec.",
-        "tests/", "test/", "__tests__/", "spec/"
-    ]
-
-    for file in all_files:
-        file_lower = file.lower()
-        for pattern in test_patterns:
-            if pattern in file_lower:
-                test_count += 1
-                break
-
-    return test_count

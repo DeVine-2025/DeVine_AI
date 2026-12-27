@@ -4,7 +4,6 @@ import pytest
 
 from app.llm.base import LlmResult, LlmUsage
 from app.services import analyzer_service as analyzer_module
-from app.services.gemini_service import GeminiService
 from app.services.orchestration.agents.feature_agent import FeatureAgent
 from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.cost_guard import CostGuard
@@ -13,6 +12,7 @@ from app.services.orchestration.schemas.feature_schema import FEATURE_SCHEMA
 from app.services.orchestration.schemas.insight_schema import INSIGHT_SCHEMA
 from app.services.orchestration.validators.path_validator import PathValidator
 from app.utils.diff_budgeter import budget_commit_messages
+from .report_contract import REPORT_SCHEMA
 
 
 def sample(schema, name=""):
@@ -80,7 +80,7 @@ async def test_real_repository_produces_report_matching_existing_contract(repo, 
         ["PYTHON", "DOCKER"], ["tester@example.com"],
     )
 
-    assert_contract(report, GeminiService.REPORT_SCHEMA)
+    assert_contract(report, REPORT_SCHEMA)
     assert report["detail"]["infraAndDevOps"]["keyFiles"] == [".github/workflows/ci.yml"]
     assert "PYTHON, DOCKER" in feature_llm.request.prompt
     assert "def run()" in feature_llm.request.prompt

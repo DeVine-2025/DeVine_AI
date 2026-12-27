@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.124-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Gemini](https://img.shields.io/badge/Gemini_2.5_Flash-8E75B2?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![Gemini](https://img.shields.io/badge/Gemini-8E75B2?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![OpenAI](https://img.shields.io/badge/OpenAI_Embeddings-412991?logo=openai&logoColor=white)](https://openai.com/)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 [![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)](https://github.com/features/actions)
@@ -25,7 +25,7 @@ GitHub 레포지토리를 클론 · 분석하여 **개발자 기여도 리포트
 
 | 가치 | 설명 |
 |------|------|
-| **AI 리포트 자동 생성** | Gemini 2.5 Flash 기반 구조화된 프로젝트 분석 리포트 |
+| **AI 리포트 자동 생성** | Gemini 기반 구조화된 프로젝트 분석 리포트 (실패나 지연 시 GPT로 자동 전환) |
 | **동적 분석 스케일링** | 프로젝트 규모(커밋 수)에 따라 분석 깊이 자동 조절 |
 | **벡터 임베딩** | OpenAI text-embedding-3-small (1536차원) 기반 유사도 검색 |
 | **비동기 콜백 아키텍처** | 요청 즉시 202 응답 → 백그라운드 분석 → 콜백으로 결과 전달 |
@@ -79,7 +79,7 @@ DeVine_BackEnd (Spring Boot)
 |----------|-------|
 | **Runtime** | Python 3.12 |
 | **Framework** | FastAPI, Uvicorn |
-| **AI** | Google Gemini 2.5 Flash, OpenAI Embeddings |
+| **AI** | Google Gemini, OpenAI GPT, Claude(선택), OpenAI Embeddings |
 | **Git** | GitPython |
 | **Validation** | Pydantic v2 |
 | **HTTP Client** | HTTPX |
@@ -96,14 +96,14 @@ app/
 ├── configs/          # Settings, Logging 설정
 ├── controllers/      # 요청 핸들러 (report, embedding)
 ├── dtos/             # Request/Response 데이터 모델
-├── errors/           # 커스텀 예외 (GitClone, Gemini, OpenAI 등)
+├── errors/           # 커스텀 예외 (GitClone, Callback, OpenAI 등)
+├── llm/              # Gemini, Claude, GPT 호출과 재시도, 모델 전환
 ├── middlewares/      # 에러 핸들러
-├── prompts/          # Gemini AI 프롬프트 템플릿
 ├── routes/           # API 라우트 정의
 ├── services/         # 비즈니스 로직
-│   ├── analyzer_service.py    # 분석 오케스트레이션
+│   ├── analyzer_service.py    # 레포 분석과 콜백 흐름
 │   ├── git_service.py         # Git 클론/커밋 분석
-│   ├── gemini_service.py      # Gemini AI 연동
+│   ├── orchestration/         # 2단계 리포트 생성 파이프라인
 │   ├── callback_service.py    # 백엔드 콜백
 │   └── embedding_service.py   # OpenAI 임베딩
 ├── utils/            # 유틸리티 (tech_detector, file_reader 등)

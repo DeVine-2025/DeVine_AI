@@ -21,14 +21,12 @@ from app.services.git_service import (
     parse_repo_url
 )
 from app.configs.settings import settings
-from app.services.gemini_service import gemini_service
 from app.services.callback_service import callback_service
 from app.services.embedding_service import embedding_service
-from app.utils.file_reader import get_code_files, count_lines, count_test_files
+from app.utils.file_reader import get_code_files, count_lines
 from app.utils.tech_detector import detect_tech_stack
 from app.utils.tree_builder import build_project_tree, get_all_relative_file_paths
 from app.utils.text_processor import extract_embedding_text
-from app.prompts.combined_report_prompt import get_combined_report_prompt
 from app.errors.exceptions import AuthorMatchException
 from app.services.orchestration.factory import create_pipeline
 from app.utils.diff_budgeter import budget_commit_messages, budget_file_changes_v3, budget_tree_structure
@@ -40,8 +38,6 @@ logger = logging.getLogger(__name__)
 @dataclass
 class AnalysisLimits:
     max_commit_messages: int
-    max_files: int
-    max_commits_per_file: int
     max_added_lines: int
     max_deleted_lines: int
 
@@ -50,8 +46,6 @@ def calculate_dynamic_limits(user_commits: int, files_modified: int) -> Analysis
     if user_commits < 50 and files_modified < 30:
         return AnalysisLimits(
             max_commit_messages=999,
-            max_files=999,
-            max_commits_per_file=999,
             max_added_lines=999,
             max_deleted_lines=999
         )
@@ -59,8 +53,6 @@ def calculate_dynamic_limits(user_commits: int, files_modified: int) -> Analysis
     if user_commits < 200 and files_modified < 100:
         return AnalysisLimits(
             max_commit_messages=100,
-            max_files=80,
-            max_commits_per_file=10,
             max_added_lines=100,
             max_deleted_lines=50
         )
@@ -68,16 +60,12 @@ def calculate_dynamic_limits(user_commits: int, files_modified: int) -> Analysis
     if user_commits < 500:
         return AnalysisLimits(
             max_commit_messages=80,
-            max_files=60,
-            max_commits_per_file=5,
             max_added_lines=50,
             max_deleted_lines=30
         )
 
     return AnalysisLimits(
         max_commit_messages=50,
-        max_files=40,
-        max_commits_per_file=3,
         max_added_lines=30,
         max_deleted_lines=20
     )
@@ -244,11 +232,6 @@ class AnalyzerService:
         change_meta = extract_change_metadata(contributor_changes["files"], contributor_changes["stats"])
         business_diff, infra_diff, _ = budget_file_changes_v3(contributor_changes["files"])
 
-        # 레거시 단일 프롬프트용 통합 diff
-        combined_file_changes = business_diff
-        if infra_diff:
-            combined_file_changes += "\n\n=== [인프라 및 환경 설정 파일 변경 내역] ===\n" + infra_diff
-
         author_modified_files = list(contributor_changes["files"])
 
         other_contributors = get_all_contributors_summary(dir_path, exclude_author=author_name, exclude_emails=author_emails)
@@ -258,7 +241,6 @@ class AnalyzerService:
         ][:10])
 
         development_period = get_development_period(dir_path)
-        test_code_count = count_test_files(dir_path)
 
         return {
             "repo_url": repo_url,
@@ -278,75 +260,42 @@ class AnalyzerService:
             "file_changes": business_diff,
             "infra_changes": infra_diff,
             "change_metadata": change_meta["summary_text"],
-            "combined_file_changes": combined_file_changes,
             "author_modified_files": author_modified_files,
             "other_contributors": other_contributors_str,
             "development_period": development_period,
-            "test_code_count": test_code_count,
             "available_techstacks": available_techstacks,
         }
 
-    def _analyze_contributor_sync(self, dir_path: str, repo_url: str, author_name: str, author_email: str, available_techstacks: list = None, author_emails: list = None) -> str:
-        ctx = self._extract_analysis_context_sync(dir_path, repo_url, author_name, author_email, available_techstacks, author_emails)
-        prompt = get_combined_report_prompt(
+    async def _analyze_contributor(self, dir_path: str, repo_url: str, author_name: str, author_email: str, available_techstacks: list = None, author_emails: list = None) -> dict:
+        logger.info("[analyzer_service] 2단계 오케스트레이션 파이프라인 실행")
+        ctx = await asyncio.to_thread(
+            self._extract_analysis_context_sync, dir_path, repo_url, author_name, author_email, available_techstacks, author_emails
+        )
+        pipeline = create_pipeline()
+        orch_result = await pipeline.execute(
             repo_url=ctx["repo_url"],
             author_name=ctx["author_name"],
             total_commits=ctx["total_commits"],
             user_commits=ctx["user_commits"],
             contribution_ratio=ctx["contribution_ratio"],
             tech_stack=ctx["tech_stack"],
-            total_files=ctx["total_files"],
-            total_lines=ctx["total_lines"],
             tree_structure=ctx["tree_structure"],
+            valid_paths=ctx["valid_paths"],
             lines_added=ctx["lines_added"],
             lines_deleted=ctx["lines_deleted"],
             files_modified=ctx["files_modified"],
             commit_messages=ctx["commit_messages"],
-            file_changes=ctx["combined_file_changes"],
+            file_changes=ctx["file_changes"],
             other_contributors=ctx["other_contributors"],
+            total_files=ctx["total_files"],
+            total_lines=ctx["total_lines"],
             development_period=ctx["development_period"],
-            test_code_count=ctx["test_code_count"],
-            available_techstacks=ctx["available_techstacks"]
+            available_techstacks=ctx["available_techstacks"],
+            author_modified_files=ctx["author_modified_files"],
+            change_metadata=ctx["change_metadata"],
+            infra_changes=ctx["infra_changes"],
         )
-        return prompt
-
-    async def _analyze_contributor(self, dir_path: str, repo_url: str, author_name: str, author_email: str, available_techstacks: list = None, author_emails: list = None) -> dict:
-        if settings.use_orchestration:
-            logger.info("[analyzer_service] 2단계 오케스트레이션 파이프라인 실행")
-            ctx = await asyncio.to_thread(
-                self._extract_analysis_context_sync, dir_path, repo_url, author_name, author_email, available_techstacks, author_emails
-            )
-            pipeline = create_pipeline()
-            orch_result = await pipeline.execute(
-                repo_url=ctx["repo_url"],
-                author_name=ctx["author_name"],
-                total_commits=ctx["total_commits"],
-                user_commits=ctx["user_commits"],
-                contribution_ratio=ctx["contribution_ratio"],
-                tech_stack=ctx["tech_stack"],
-                tree_structure=ctx["tree_structure"],
-                valid_paths=ctx["valid_paths"],
-                lines_added=ctx["lines_added"],
-                lines_deleted=ctx["lines_deleted"],
-                files_modified=ctx["files_modified"],
-                commit_messages=ctx["commit_messages"],
-                file_changes=ctx["file_changes"],
-                other_contributors=ctx["other_contributors"],
-                total_files=ctx["total_files"],
-                total_lines=ctx["total_lines"],
-                development_period=ctx["development_period"],
-                available_techstacks=ctx["available_techstacks"],
-                author_modified_files=ctx["author_modified_files"],
-                change_metadata=ctx["change_metadata"],
-                infra_changes=ctx["infra_changes"],
-            )
-            return orch_result.report
-
-        prompt = await asyncio.to_thread(
-            self._analyze_contributor_sync, dir_path, repo_url, author_name, author_email, available_techstacks, author_emails
-        )
-        result = await gemini_service.analyze_code(prompt)
-        return result
+        return orch_result.report
 
     async def analyze_sync(self, request: ReportGenerationSyncReq) -> dict:
         """동기식 분석 - 결과를 직접 반환"""
@@ -444,33 +393,6 @@ class AnalyzerService:
             return []
         except Exception:
             return []
-
-    def _format_file_changes(self, files: dict, max_files: int = 999, max_commits_per_file: int = 999) -> str:
-        parts = []
-
-        sorted_files = sorted(
-            files.items(),
-            key=lambda x: x[1]["commits"],
-            reverse=True
-        )[:max_files]
-
-        for path, data in sorted_files:
-            part = f"\n=== {path} (커밋 {data['commits']}회) ===\n"
-
-            for change in data["changes"][:max_commits_per_file]:
-                part += f"[{change['date']}] {change['message']}\n"
-
-                if change["added"]:
-                    added_preview = "\n".join(change["added"])
-                    part += f"+추가:\n{added_preview}\n"
-
-                if change["deleted"]:
-                    deleted_preview = "\n".join(change["deleted"])
-                    part += f"-삭제:\n{deleted_preview}\n"
-
-            parts.append(part)
-
-        return "\n".join(parts)
 
 
 analyzer_service = AnalyzerService()
