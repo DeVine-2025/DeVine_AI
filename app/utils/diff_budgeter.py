@@ -19,11 +19,12 @@ DEFAULT_MAX_BUSINESS_DIFF_CHARS = 60_000   # 비즈니스 로직 diff 상한
 DEFAULT_MAX_INFRA_DIFF_CHARS = 25_000      # 인프라/설정 diff 전용 독립 예산
 DEFAULT_MAX_TREE_CHARS = 35_000            # 디렉토리 트리 상한
 MAX_COMMIT_MESSAGES_CHARS = 15_000         # 커밋 메시지 전체 상한
+MAX_DIFF_MESSAGE_CHARS = 80                # diff 안에 적는 커밋 제목 상한
 MAX_COMMIT_MESSAGE_CHARS = 300             # 커밋 메시지 1건 상한
 
 
 def _format_change(change: Dict[str, Any]) -> str:
-    text = f"[{change.get('date', '')}] {change.get('message', '')}\n"
+    text = f"[{change.get('date', '')}] {change.get('message', '')[:MAX_DIFF_MESSAGE_CHARS]}\n"
     if change.get("added"):
         text += "+추가:\n" + "\n".join(change["added"]) + "\n"
     if change.get("deleted"):
@@ -104,18 +105,19 @@ def budget_file_changes_v3(
         f"[DiffBudgeterV3] 파일 이원화 분리: 비즈니스 로직 {len(business_files)}개, 인프라/설정 {len(infra_files)}개"
     )
 
-    business_diff, b_trunc = _format_and_budget_file_group(
-        business_files,
-        max_total_chars=max_business_chars,
-        max_files=35,
-        per_file_collapse_threshold=6000
-    )
-
+    # 인프라가 쓰고 남은 예산은 비즈니스 로직에 넘긴다
     infra_diff, i_trunc = _format_and_budget_file_group(
         infra_files,
         max_total_chars=max_infra_chars,
         max_files=20,
         per_file_collapse_threshold=4500
+    )
+
+    business_diff, b_trunc = _format_and_budget_file_group(
+        business_files,
+        max_total_chars=max_business_chars + max(0, max_infra_chars - len(infra_diff)),
+        max_files=35,
+        per_file_collapse_threshold=6000
     )
 
     is_truncated = b_trunc or i_trunc

@@ -70,15 +70,21 @@ def is_signature_line(line: str) -> bool:
 
 
 def _keep_order(lines: List[str]) -> List[int]:
-    """헤더, 시그니처, 그 주변과 반환문, 나머지(들여쓰기가 얕은 줄부터) 순. 같은 순위는 파일 양 끝부터 고른다."""
+    """헤더, 추가한 시그니처, 그 주변과 반환문, 나머지(들여쓰기가 얕은 줄부터) 순. 같은 순위는 파일 양 끝부터 고른다."""
     ranked = []
     remaining_context = 0
+    in_deleted = False
     for index, line in enumerate(lines):
         stripped = line.strip()
         indent = 0
         if line.startswith(("===", "[", "+추가:", "-삭제:")):
             rank = 0
-        elif is_signature_line(line):
+            in_deleted = line.startswith("-삭제:")
+        elif stripped.startswith("@") and is_signature_line(line):
+            # 경로나 이름이 담긴 어노테이션만 먼저 남긴다 (예: @GetMapping("/reports"))
+            rank = 2 if '"' in stripped or "'" in stripped else 3
+            indent = len(line) - len(line.lstrip())
+        elif is_signature_line(line) and not in_deleted:
             rank = 1
             remaining_context = CONTEXT_LINES
         elif remaining_context > 0 or stripped.startswith(EXIT_PREFIXES):

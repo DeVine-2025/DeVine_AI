@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from app.services.analyzer_service import analyzer_service
-from app.services.git_service import analyze_contributor_changes, get_rename_history
+from app.services.git_service import analyze_contributor_changes, get_rename_history, iter_commit_diffs
 from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.pipeline import OrchestrationPipeline
 from app.services.orchestration.agents.feature_agent import FeatureAgent
@@ -96,7 +96,7 @@ def test_every_big_file_keeps_late_methods_when_the_total_is_over_limit():
         return file_entry(change(["fix"]), change(lines, message="최초 구현"))
 
     business, _, truncated = budget_file_changes_v3({f"src/file{n}.py": big(f"job{n}") for n in range(35)})
-    assert truncated and len(business) <= 60_000
+    assert truncated and len(business) <= 85_000
     assert all(f"def job{n}_11():" in business for n in range(35))
 
 
@@ -222,3 +222,28 @@ def test_busy_author_keeps_late_methods_of_a_big_commit(git_repo):
     context = analyzer_service._extract_analysis_context_sync(
         str(path), "https://github.com/test/repo", "tester", "tester@example.com")
     assert "def job_29():" in context["file_changes"]
+
+
+def test_declarations_come_before_annotations_and_deleted_code():
+    lines = ["+추가:"]
+    for i in range(40):
+        lines += ["    @Getter", "    @NoArgsConstructor(access = AccessLevel.PROTECTED)", f'    @GetMapping("/items/{i}")',
+                  f"    public ItemResponse findItem{i}(Long id) {{", "        return service.find(id);", "    }"]
+    lines += ["-삭제:"] + [f"    public ItemResponse oldItem{i}(Long id) {{" for i in range(40)]
+    result = compress_diff_block("ItemController.java", "\n".join(lines), 3000)
+    assert len(result) <= 3000
+    assert all(f"findItem{i}(" in result for i in range(40))
+
+
+def test_unused_infra_budget_goes_to_feature_code():
+    files = {f"src/file{n}.py": file_entry(change([f"value_{n}_{i} = compute({i})" for i in range(200)])) for n in range(30)}
+    small, _, _ = budget_file_changes_v3(files, max_business_chars=30_000, max_infra_chars=0)
+    large, _, _ = budget_file_changes_v3(files, max_business_chars=30_000, max_infra_chars=20_000)
+    assert len(small) <= 30_000 < len(large) <= 50_000
+
+
+def test_unreadable_commit_is_reported_instead_of_ignored(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 추가", {"a.py": "a = 1\n"})
+    with pytest.raises(RuntimeError):
+        list(iter_commit_diffs(str(path), ["0" * 40]))

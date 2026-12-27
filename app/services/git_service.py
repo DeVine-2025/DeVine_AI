@@ -3,9 +3,10 @@ import re
 import stat
 import shutil
 import subprocess
+import tempfile
 import requests
 import uuid
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 from datetime import datetime
 from app.errors.exceptions import GitCloneException, GitAuthException, RepoNotFoundException
 
@@ -373,65 +374,53 @@ IGNORED_DIFF_EXTENSIONS = {
 IGNORED_CONTRIBUTOR_FILES = (*IGNORED_DIFF_EXTENSIONS, "package-lock.json", "pnpm-lock.yaml")
 
 
-def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
-    try:
-        diff_result = subprocess.run(
-            ["git", "-c", "core.quotepath=off", "show", "-M", "--format=", "--unified=3", commit_hash],
-            capture_output=True,
+def iter_commit_diffs(dir_path: str, commit_hashes: List[str]) -> Iterator[Tuple[str, List[dict]]]:
+    """커밋별 (해시, 파일 변경 목록)을 받은 순서대로 돌려준다. git은 한 번만 실행하고 출력을 흘려 읽는다."""
+    if not commit_hashes:
+        return
+    with tempfile.TemporaryFile("w+", encoding="ascii") as hashes:
+        hashes.write("\n".join(commit_hashes) + "\n")
+        hashes.seek(0)
+        process = subprocess.Popen(
+            ["git", "-c", "core.quotepath=off", "show", "-M", "--no-walk=unsorted",
+             "--format=%x01%H", "--unified=3", "--stdin"],
+            stdin=hashes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding='utf-8',
             errors='replace',
             cwd=dir_path
         )
-
-        files = []
-        current_file = None
-        current_is_ignored = False
-        added_lines = []
-        deleted_lines = []
-        renamed = False
-
-        for line in diff_result.stdout.split("\n"):
-            if line.startswith("diff --git"):
-                if current_file and not current_is_ignored:
-                    files.append({
-                        "path": current_file,
-                        "added": added_lines,
-                        "deleted": deleted_lines,
-                        "renamed": renamed
-                    })
+    with process:
+        commit_hash = None
+        files: List[dict] = []
+        current = None
+        for line in process.stdout:
+            line = line.rstrip("\n")
+            if line.startswith("\x01"):
+                if commit_hash:
+                    yield commit_hash, files
+                commit_hash, files, current = line[1:], [], None
+            elif line.startswith("diff --git"):
                 parts = line.split(" b/")
-                current_file = parts[-1] if len(parts) > 1 else None
-                ext = os.path.splitext(current_file)[1].lower() if current_file else ""
-                current_is_ignored = ext in IGNORED_DIFF_EXTENSIONS
-                added_lines = []
-                deleted_lines = []
-                renamed = False
+                path = parts[-1] if len(parts) > 1 else None
+                current = None
+                if path and os.path.splitext(path)[1].lower() not in IGNORED_DIFF_EXTENSIONS:
+                    current = {"path": path, "added": [], "deleted": [], "renamed": False}
+                    files.append(current)
+            elif current is None:
+                continue
             elif line.startswith("rename from "):
-                renamed = True
-            elif not current_is_ignored:
-                if line.startswith("+") and not line.startswith("+++"):
-                    added_lines.append(line[1:])
-                elif line.startswith("-") and not line.startswith("---"):
-                    deleted_lines.append(line[1:])
-
-        if current_file and not current_is_ignored:
-            files.append({
-                "path": current_file,
-                "added": added_lines,
-                "deleted": deleted_lines,
-                "renamed": renamed
-            })
-
-        total_added = sum(len(f["added"]) for f in files)
-        total_deleted = sum(len(f["deleted"]) for f in files)
-
-        return {
-            "files": files,
-            "stats": {"added": total_added, "deleted": total_deleted}
-        }
-    except Exception:
-        return {"files": [], "stats": {"added": 0, "deleted": 0}}
+                current["renamed"] = True
+            elif line.startswith("+") and not line.startswith("+++"):
+                current["added"].append(line[1:])
+            elif line.startswith("-") and not line.startswith("---"):
+                current["deleted"].append(line[1:])
+        if commit_hash:
+            yield commit_hash, files
+    if process.returncode != 0:
+        raise RuntimeError(f"커밋 변경 내역을 읽지 못했습니다 (git 종료 코드 {process.returncode})")
 
 
 def analyze_contributor_changes(
@@ -450,15 +439,16 @@ def analyze_contributor_changes(
     total_deleted = 0
     max_restructured = 0
 
-    for commit in commits:
+    commits_by_hash = {commit["hash"]: commit for commit in commits}
+    for commit_hash, files in iter_commit_diffs(dir_path, list(commits_by_hash)):
+        commit = commits_by_hash[commit_hash]
         commit_messages.append(commit["message"])
-        diff = get_commit_diff(dir_path, commit["hash"])
 
-        total_added += diff["stats"]["added"]
-        total_deleted += diff["stats"]["deleted"]
-        max_restructured = max(max_restructured, sum(1 for f in diff["files"] if f["renamed"] or f["deleted"]))
+        total_added += sum(len(file["added"]) for file in files)
+        total_deleted += sum(len(file["deleted"]) for file in files)
+        max_restructured = max(max_restructured, sum(1 for file in files if file["renamed"] or file["deleted"]))
 
-        for file in diff["files"]:
+        for file in files:
             path = file["path"]
             if path not in file_changes:
                 file_changes[path] = {
