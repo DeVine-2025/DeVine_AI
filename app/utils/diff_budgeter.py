@@ -32,16 +32,24 @@ def _format_change(change: Dict[str, Any]) -> str:
     return text
 
 
-def _format_changes(changes: List[Dict[str, Any]], max_chars: int, max_commits: int) -> str:
-    """상한 안이면 모든 커밋을, 넘으면 최신 커밋 절반과 변경량이 큰 커밋 절반을 담는다."""
+def _format_changes(changes: List[Dict[str, Any]], max_chars: int, max_commits: int) -> Tuple[str, bool]:
+    """(본문, 생략 여부). 상한 안이면 모든 커밋을, 넘으면 최신 커밋 절반과 변경량이 큰 커밋 절반을 담는다."""
     texts = [_format_change(change) for change in changes]
     if len(texts) <= max_commits or sum(map(len, texts)) <= max_chars:
-        return "".join(texts)
+        return "".join(texts), False
 
     latest = max_commits // 2
     largest = sorted(range(latest, len(texts)), key=lambda i: len(texts[i]), reverse=True)[:max_commits - latest]
     chosen = [*range(latest), *sorted(largest)]
-    return "".join(texts[i] for i in chosen) + f"[그 외 커밋 {len(texts) - len(chosen)}개 생략]\n"
+    return "".join(texts[i] for i in chosen) + f"[그 외 커밋 {len(texts) - len(chosen)}개 생략]\n", True
+
+
+def _split_budget(sizes: List[int], total: int, minimum: int) -> List[int]:
+    """합이 total을 넘지 않게 파일별 몫을 정한다. 최소 몫을 먼저 주고 나머지를 남은 크기에 비례해 나눈다."""
+    base = [min(size, minimum, total // len(sizes)) for size in sizes]
+    rest = [size - reserved for size, reserved in zip(sizes, base)]
+    ratio = max(total - sum(base), 0) / max(sum(rest), 1)
+    return [reserved + int(size * ratio) for reserved, size in zip(base, rest)]
 
 
 def _format_and_budget_file_group(
@@ -52,7 +60,7 @@ def _format_and_budget_file_group(
     min_chars_per_file: int = 350,
     per_file_collapse_threshold: int = 5000,
 ) -> Tuple[str, bool]:
-    """단일 그룹(비즈니스 또는 인프라)의 파일들을 구조 압축 및 비례 절단"""
+    """단일 그룹(비즈니스 또는 인프라)의 파일들을 구조 압축 및 비례 절단. 빠진 내용이 있으면 두 번째 값이 True"""
     if not files:
         return "", False
 
@@ -66,25 +74,23 @@ def _format_and_budget_file_group(
         reverse=True
     )[:max_files]
 
-    raw_blocks: List[Tuple[str, str]] = [
-        (
-            path,
-            f"\n=== {path} (커밋 {data.get('commits', 1)}회) ===\n"
-            + _format_changes(data.get("changes", []), per_file_collapse_threshold, max_commits_per_file),
-        )
-        for path, data in sorted_files
-    ]
+    raw_blocks: List[Tuple[str, str]] = []
+    is_truncated = len(files) > max_files
+    for path, data in sorted_files:
+        body, omitted = _format_changes(data.get("changes", []), per_file_collapse_threshold, max_commits_per_file)
+        raw_blocks.append((path, f"\n=== {path} (커밋 {data.get('commits', 1)}회) ===\n{body}"))
+        is_truncated = is_truncated or omitted
     file_blocks = [compress_diff_block(path, raw, per_file_collapse_threshold) for path, raw in raw_blocks]
     total_chars = sum(map(len, file_blocks))
 
     if total_chars <= max_total_chars:
-        return "".join(file_blocks), False
+        return "".join(file_blocks), is_truncated or any(block != raw for (_, raw), block in zip(raw_blocks, file_blocks))
 
     # 전체 상한을 넘으면 파일별 몫을 줄여 원문에서 다시 압축한다
-    ratio = max_total_chars / total_chars
+    budgets = _split_budget([len(block) for block in file_blocks], max_total_chars, min_chars_per_file)
     return "".join(
-        compress_diff_block(path, raw, max(min_chars_per_file, int(len(block) * ratio)))
-        for (path, raw), block in zip(raw_blocks, file_blocks)
+        compress_diff_block(path, raw, budget)
+        for (path, raw), budget in zip(raw_blocks, budgets)
     ), True
 
 

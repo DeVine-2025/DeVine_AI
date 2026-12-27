@@ -10,11 +10,13 @@ SKIP_DIRS = [
 ]
 
 # 자동생성 락파일 (내용이 의미 없는 파일)
-SKIP_FILES = {
-    # 패키지 락파일
+LOCK_FILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
     "Pipfile.lock", "poetry.lock", "composer.lock",
     "Gemfile.lock", "Cargo.lock", "mix.lock",
+}
+
+SKIP_FILES = LOCK_FILES | {
     # OS 메타데이터
     ".DS_Store", "Thumbs.db", "desktop.ini",
 }
