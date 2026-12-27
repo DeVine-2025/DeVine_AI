@@ -11,6 +11,12 @@ Total Code Lines: {total_lines}
 Development Period: {development_period}
 Technologies Used by {author_name}: {author_techstacks}
 
+=== Detected Project Tech Stack (whole repository) ===
+{project_tech_stack}
+
+=== Project Directories (file count, largest first) ===
+{directory_summary}
+
 === Global Change Scale & Migration Metadata ===
 {migration_metadata_summary}
 
@@ -22,6 +28,9 @@ Technologies Used by {author_name}: {author_techstacks}
 
 === Verified Features by {author_name} ===
 {verified_features_summary}
+
+=== Verified Code Insights by {author_name} ===
+{code_insights_summary}
 
 === Project Contribution Summary ===
 Implemented by {author_name}:
@@ -46,7 +55,7 @@ EVALUATION & SYNTHESIS INSTRUCTIONS:
 
 3. ARRAY LENGTH REQUIREMENTS:
    - overview.capabilities: exactly 5 items.
-   - projectInfo.techStack: 5 to 10 items representing the overall project technologies.
+   - projectInfo.techStack: up to 10 items representing the overall project technologies. Use only technologies that appear above; list fewer rather than guessing.
    - aiEvaluation: exactly 3 items, each with title and exactly 3 details.
    - recommendations: exactly 3 items.
    - improvements: exactly 3 items, each with 1-2 currentState and 2-3 suggestions.
@@ -67,6 +76,9 @@ def get_insight_analysis_prompt(
     verified_features_summary: str,
     implemented_summary: str,
     not_implemented_summary: str,
+    code_insights_summary: str = "",
+    project_tech_stack: str = "",
+    directory_summary: str = "",
     migration_metadata_summary: str = "",
     infra_contributions_summary: str = "",
 ) -> str:
@@ -79,6 +91,9 @@ def get_insight_analysis_prompt(
         author_techstacks=author_techstacks,
         key_implementations_summary=key_implementations_summary,
         verified_features_summary=verified_features_summary,
+        code_insights_summary=code_insights_summary or "(없음)",
+        project_tech_stack=project_tech_stack or "(감지된 기술 없음)",
+        directory_summary=directory_summary or "(없음)",
         implemented_summary=implemented_summary,
         not_implemented_summary=not_implemented_summary,
         migration_metadata_summary=migration_metadata_summary or "(마이그레이션 메타데이터 없음 - 표준 기능 개발)",

@@ -34,6 +34,12 @@ INFRA_PATH_KEYWORDS = {
     "scripts", "ops", "monitoring"
 }
 
+SOURCE_EXTENSIONS = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".java", ".kt", ".go", ".rs", ".rb", ".php",
+    ".cs", ".swift", ".dart", ".vue", ".svelte", ".css", ".scss",
+}
+CONFIG_SOURCE_NAMES = {"config.py", "settings.py", "config.ts", "config.js"}
+
 
 def is_infra_file(file_path: str) -> bool:
     """주어진 파일 경로가 인프라/빌드/설정/DevOps 파일인지 판정"""
@@ -45,22 +51,23 @@ def is_infra_file(file_path: str) -> bool:
     if filename in INFRA_EXACT_NAMES or filename.startswith("dockerfile"):
         return True
 
-    # 2. 특정 디렉토리 경로 포함 (예: .github/workflows/, iac/, oci/, aws/)
-    parts = normalized.split("/")
-    for part in parts[:-1]:
-        if part in INFRA_PATH_KEYWORDS or part.startswith(".github"):
-            return True
+    # 2. 인프라 폴더 (예: .github/workflows/, iac/, aws/). 저장소 안쪽의 같은 이름 폴더에 있는 소스 코드는 기능으로 본다
+    folders = normalized.split("/")[:-1]
+    if ext != ".md" and any(folder.startswith(".github") for folder in folders):
+        return True
+    if folders and folders[0] in INFRA_PATH_KEYWORDS:
+        return True
+    if ext not in SOURCE_EXTENSIONS and any(folder in INFRA_PATH_KEYWORDS for folder in folders):
+        return True
 
     # 3. 인프라 전용 확장자 (.tf, .hcl 등)
     if ext in {".tf", ".tfvars", ".hcl"}:
         return True
 
     # 4. config/settings 류 파일
-    if "config" in filename or "setting" in filename:
-        if ext in {".json", ".ts", ".js", ".py", ".yaml", ".yml"}:
-            return True
-
-    return False
+    if ext in {".json", ".yaml", ".yml"}:
+        return "config" in filename or "setting" in filename
+    return ".config." in filename or filename in CONFIG_SOURCE_NAMES
 
 
 def partition_file_changes(

@@ -1,5 +1,7 @@
 import os
-from typing import Dict, Any, List
+from typing import Dict, Any
+
+from app.utils.file_reader import get_git_tracked_files
 
 SKIP_DIRS = [
     "node_modules", "vendor", "dist", "build", ".git", "__pycache__",
@@ -101,18 +103,9 @@ def build_project_tree(dir_path: str, max_depth: int = 15) -> str:
 
 
 def get_all_relative_file_paths(dir_path: str) -> set[str]:
-    """저장소 내 모든 유효한 파일의 상대 경로 집합 반환 (경로 검증용)"""
-    valid_paths = set()
-    for root, dirs, files in os.walk(dir_path):
-        # 제외 대상 디렉토리 필터링
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-
-        for file in files:
-            ext = os.path.splitext(file)[1].lower()
-            if ext in {".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".lock"}:
-                continue
-            full_path = os.path.join(root, file)
-            rel_path = os.path.relpath(full_path, dir_path).replace("\\", "/")
-            valid_paths.add(rel_path)
-
-    return valid_paths
+    """git이 추적하는 파일의 상대 경로 집합 (경로 검증용). 이미지, 폰트, 락파일은 뺀다."""
+    ignored = {".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".lock"}
+    return {
+        path for path in get_git_tracked_files(dir_path)
+        if os.path.splitext(path)[1].lower() not in ignored
+    }

@@ -11,6 +11,7 @@ Code Outliner (구조적 구문 압축기)
 
 import logging
 import re
+from itertools import groupby
 from typing import List
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ _NOT_DECLARATION = (
     r"|delete|typeof|defer|go|select|function|super|this|synchronized)"
 )
 MAX_SIGNATURE_LINE_CHARS = 300
+CONTEXT_LINES = 3
+MARKER_CHARS = 20
 EXIT_PREFIXES = ("+return", "-return", "+throw", "+yield", "return ", "throw ")
 
 # 각 언어별 클래스/함수/인터페이스 선언부 시그니처 정규식
@@ -66,63 +69,56 @@ def is_signature_line(line: str) -> bool:
     return any(pat.search(head) for pat in SIGNATURE_PATTERNS)
 
 
-def _outline(lines: List[str], context_lines: int, keep_exits: bool) -> str:
-    """헤더와 시그니처를 남기고 나머지 본문은 생략된 줄 수로 바꾼다."""
-    preserved: List[str] = []
-    collapsed = 0
+def _keep_order(lines: List[str]) -> List[int]:
+    """헤더, 시그니처, 그 주변과 반환문, 나머지(들여쓰기가 얕은 줄부터) 순. 같은 순위는 파일 양 끝부터 고른다."""
+    ranked = []
     remaining_context = 0
-
-    for line in lines:
-        is_header = line.startswith(("===", "[", "+추가:", "-삭제:"))
-        is_signature = not is_header and is_signature_line(line)
-        is_exit = keep_exits and line.strip().startswith(EXIT_PREFIXES)
-        if not (is_header or is_signature or is_exit or remaining_context > 0):
-            collapsed += 1
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        indent = 0
+        if line.startswith(("===", "[", "+추가:", "-삭제:")):
+            rank = 0
+        elif is_signature_line(line):
+            rank = 1
+            remaining_context = CONTEXT_LINES
+        elif remaining_context > 0 or stripped.startswith(EXIT_PREFIXES):
+            rank = 2
+            remaining_context = max(0, remaining_context - 1)
+        elif any(char.isalnum() for char in stripped):
+            rank = 3
+            indent = len(line) - len(line.lstrip())
+        else:
             continue
-
-        if collapsed:
-            preserved.append(f"... [{collapsed}줄 생략]")
-            collapsed = 0
-        preserved.append(line)
-        if is_signature:
-            remaining_context = context_lines
-        elif remaining_context > 0 and not is_header:
-            remaining_context -= 1
-
-    if collapsed:
-        preserved.append(f"... [{collapsed}줄 생략]")
-    return "\n".join(preserved)
+        ranked.append((rank, indent, min(index, len(lines) - 1 - index), index))
+    return [item[-1] for item in sorted(ranked)]
 
 
-def compress_diff_block(
-    file_path: str,
-    diff_text: str,
-    target_max_chars: int = 6000,
-    collapse_threshold_lines: int = 15
-) -> str:
-    """
-    단일 파일의 diff 블록이 target_max_chars를 초과할 경우,
-    단순 앞에서 자르지 않고 시그니처를 보존하면서 함수 본문을 구조적으로 축약합니다.
-    """
+def compress_diff_block(file_path: str, diff_text: str, target_max_chars: int = 6000) -> str:
+    """상한을 넘는 파일은 중요한 줄부터 상한까지 담고, 빠진 구간은 생략된 줄 수로 표시한다."""
     if len(diff_text) <= target_max_chars:
         return diff_text
 
     lines = diff_text.splitlines()
-    if len(lines) <= collapse_threshold_lines:
-        return diff_text[:target_max_chars] + f"\n…({file_path} 상한 초과 생략)\n"
+    max_line_chars = max(MAX_SIGNATURE_LINE_CHARS, target_max_chars // len(lines))
+    lines = [line if len(line) <= max_line_chars else line[:max_line_chars - 1] + "…" for line in lines]
 
-    compressed_text = _outline(lines, context_lines=3, keep_exits=True)
-    if len(compressed_text) > target_max_chars:
-        compressed_text = _outline(lines, context_lines=0, keep_exits=False)
+    kept = [False] * len(lines)
+    used = MARKER_CHARS
+    for index in _keep_order(lines):
+        splits_gap = 0 < index < len(lines) - 1 and not kept[index - 1] and not kept[index + 1]
+        cost = len(lines[index]) + 1 + (MARKER_CHARS if splits_gap else 0)
+        if used + cost <= target_max_chars:
+            kept[index] = True
+            used += cost
 
-    # 그래도 여전히 초과하면 최종 비율로 잘라내되 아웃라인 표기
-    if len(compressed_text) > target_max_chars:
-        keep = target_max_chars - 150
-        return (
-            compressed_text[:keep]
-            + f"\n…({file_path} 구조 보존 후 예산 한도 도달, 총 {len(lines)}줄 중 핵심 시그니처 위주 수록)\n"
-        )
+    output: List[str] = []
+    for keep, group in groupby(zip(kept, lines), key=lambda item: item[0]):
+        block = [line for _, line in group]
+        marker = f"... [{len(block)}줄 생략]"
+        # 생략 표시보다 짧은 구간은 원문을 그대로 둔다
+        output += block if keep or len("\n".join(block)) <= len(marker) else [marker]
 
+    compressed_text = "\n".join(output) + "\n"
     logger.info(
         f"[CodeOutliner] '{file_path}' 구조적 압축 적용: "
         f"{len(diff_text):,}자 -> {len(compressed_text):,}자"

@@ -45,7 +45,10 @@ class PathValidator:
 
         candidates = self.filename_to_paths.get(os.path.basename(norm), [])
         trimmed = norm.removeprefix("@/").removeprefix("~/")
-        matches = [c for c in candidates if c.endswith(f"/{trimmed}") or trimmed.endswith(f"/{c}") or c == trimmed]
+        matches = (
+            [c for c in candidates if c.endswith(f"/{trimmed}")]
+            or [c for c in candidates if c == trimmed or ("/" in c and trimmed.endswith(f"/{c}"))]
+        )
         if not matches and os.path.splitext(os.path.basename(norm))[0].lower() not in GENERIC_FILE_STEMS:
             matches = candidates
         if len(matches) == 1:

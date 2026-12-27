@@ -15,6 +15,7 @@ from app.services.git_service import (
     get_commit_history,
     analyze_contributor_changes,
     get_all_contributors_summary,
+    get_rename_history,
     get_github_user_from_token,
     get_development_period,
     get_user_author_identities_from_github,
@@ -235,7 +236,9 @@ class AnalyzerService:
 
         other_contributors = get_all_contributors_summary(dir_path, exclude_author=author_name, exclude_emails=author_emails)
         other_contributors_str = summarize_other_contributors(other_contributors)
-        author_work = summarize_author_work(contributor_changes["files"], valid_paths)
+        author_work = summarize_author_work(
+            contributor_changes["files"], valid_paths, get_rename_history(dir_path)
+        )
 
         development_period = get_development_period(dir_path)
 
@@ -257,6 +260,7 @@ class AnalyzerService:
             "file_changes": business_diff,
             "infra_changes": infra_diff,
             "change_metadata": change_meta["summary_text"],
+            "is_large_scale": change_meta["is_large_scale_refactoring"],
             "other_contributors": other_contributors_str,
             "author_work": author_work,
             "development_period": development_period,
@@ -290,6 +294,7 @@ class AnalyzerService:
             development_period=ctx["development_period"],
             available_techstacks=ctx["available_techstacks"],
             change_metadata=ctx["change_metadata"],
+            is_large_scale=ctx["is_large_scale"],
             infra_changes=ctx["infra_changes"],
         )
         return orch_result.report

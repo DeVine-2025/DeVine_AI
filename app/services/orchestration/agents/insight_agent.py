@@ -34,6 +34,8 @@ class InsightAgent:
         total_lines: int,
         development_period: str,
         verified_feature_result: dict,
+        tech_stack: str = "",
+        directory_summary: str = "",
     ) -> LlmResult:
         """
         Stage 2 분석 실행
@@ -55,6 +57,11 @@ class InsightAgent:
                 locs = ", ".join(f.get("codeLocation", []))
                 cat_lines.append(f"  * {f.get('name')}: {'; '.join(f.get('implementation', []))}{f' (위치: {locs})' if locs else ''}")
         verified_features_str = "\n".join(cat_lines)
+
+        insight_lines = []
+        for insight in verified_feature_result.get("codeInsights", []):
+            locs = ", ".join(insight.get("codeLocation", []))
+            insight_lines.append(f"- {insight.get('title')}: {'; '.join(insight.get('points', []))}{f' (위치: {locs})' if locs else ''}")
 
         proj_summary = verified_feature_result.get("projectSummary", {})
         impl_summary = "\n".join([f"- {x}" for x in proj_summary.get("implemented", [])])
@@ -90,6 +97,9 @@ class InsightAgent:
             author_techstacks=author_techstacks,
             key_implementations_summary=key_impls_str,
             verified_features_summary=verified_features_str,
+            code_insights_summary="\n".join(insight_lines),
+            project_tech_stack=tech_stack,
+            directory_summary=directory_summary,
             implemented_summary=impl_summary,
             not_implemented_summary=not_impl_summary,
             migration_metadata_summary=migration_str,

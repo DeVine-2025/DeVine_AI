@@ -22,6 +22,27 @@ MAX_COMMIT_MESSAGES_CHARS = 15_000         # 커밋 메시지 전체 상한
 MAX_COMMIT_MESSAGE_CHARS = 300             # 커밋 메시지 1건 상한
 
 
+def _format_change(change: Dict[str, Any]) -> str:
+    text = f"[{change.get('date', '')}] {change.get('message', '')}\n"
+    if change.get("added"):
+        text += "+추가:\n" + "\n".join(change["added"]) + "\n"
+    if change.get("deleted"):
+        text += "-삭제:\n" + "\n".join(change["deleted"]) + "\n"
+    return text
+
+
+def _format_changes(changes: List[Dict[str, Any]], max_chars: int, max_commits: int) -> str:
+    """상한 안이면 모든 커밋을, 넘으면 최신 커밋 절반과 변경량이 큰 커밋 절반을 담는다."""
+    texts = [_format_change(change) for change in changes]
+    if len(texts) <= max_commits or sum(map(len, texts)) <= max_chars:
+        return "".join(texts)
+
+    latest = max_commits // 2
+    largest = sorted(range(latest, len(texts)), key=lambda i: len(texts[i]), reverse=True)[:max_commits - latest]
+    chosen = [*range(latest), *sorted(largest)]
+    return "".join(texts[i] for i in chosen) + f"[그 외 커밋 {len(texts) - len(chosen)}개 생략]\n"
+
+
 def _format_and_budget_file_group(
     files: Dict[str, Any],
     max_total_chars: int,
@@ -44,57 +65,26 @@ def _format_and_budget_file_group(
         reverse=True
     )[:max_files]
 
-    file_blocks: List[Tuple[str, str]] = []
-
-    for path, data in sorted_files:
-        block_lines = [f"\n=== {path} (커밋 {data.get('commits', 1)}회) ===\n"]
-
-        changes = data.get("changes", [])[:max_commits_per_file]
-        for change in changes:
-            block_lines.append(f"[{change.get('date', '')}] {change.get('message', '')}\n")
-
-            added = change.get("added", [])
-            if added:
-                block_lines.append("+추가:\n" + "\n".join(added) + "\n")
-
-            deleted = change.get("deleted", [])
-            if deleted:
-                block_lines.append("-삭제:\n" + "\n".join(deleted) + "\n")
-
-        raw_block_text = "".join(block_lines)
-
-        # 거대 파일의 경우 Code Outliner로 구조적 압축 선행 적용
-        if len(raw_block_text) > per_file_collapse_threshold:
-            compressed_block = compress_diff_block(
-                file_path=path,
-                diff_text=raw_block_text,
-                target_max_chars=per_file_collapse_threshold,
-            )
-            file_blocks.append((path, compressed_block))
-        else:
-            file_blocks.append((path, raw_block_text))
-
-    total_chars = sum(len(b[1]) for b in file_blocks)
+    raw_blocks: List[Tuple[str, str]] = [
+        (
+            path,
+            f"\n=== {path} (커밋 {data.get('commits', 1)}회) ===\n"
+            + _format_changes(data.get("changes", []), per_file_collapse_threshold, max_commits_per_file),
+        )
+        for path, data in sorted_files
+    ]
+    file_blocks = [compress_diff_block(path, raw, per_file_collapse_threshold) for path, raw in raw_blocks]
+    total_chars = sum(map(len, file_blocks))
 
     if total_chars <= max_total_chars:
-        return "".join(b[1] for b in file_blocks), False
+        return "".join(file_blocks), False
 
-    # 비례 절단 (Proportional Truncation) 적용
+    # 전체 상한을 넘으면 파일별 몫을 줄여 원문에서 다시 압축한다
     ratio = max_total_chars / total_chars
-    budgeted_blocks: List[str] = []
-    for path, block in file_blocks:
-        keep_length = max(min_chars_per_file, int(len(block) * ratio))
-        if len(block) > keep_length:
-            truncated_block = (
-                f"{block[:keep_length]}\n"
-                f"…({path} 변경 분량 상한으로 이하 생략)\n"
-            )
-            budgeted_blocks.append(truncated_block)
-        else:
-            budgeted_blocks.append(block)
-
-    result_text = "".join(budgeted_blocks)
-    return result_text, True
+    return "".join(
+        compress_diff_block(path, raw, max(min_chars_per_file, int(len(block) * ratio)))
+        for (path, raw), block in zip(raw_blocks, file_blocks)
+    ), True
 
 
 def budget_file_changes_v3(

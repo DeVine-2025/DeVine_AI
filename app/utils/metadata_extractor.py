@@ -9,6 +9,8 @@ import os
 from collections import Counter
 from typing import Dict, Any
 
+LARGE_SCALE_FILES_PER_COMMIT = 30
+
 
 def extract_change_metadata(
     files: Dict[str, Any],
@@ -35,7 +37,7 @@ def extract_change_metadata(
         parts = normalized.split("/")
         if len(parts) > 1:
             # 상위 2단계 디렉토리 (예: src/components, app/services)
-            top_dir = "/".join(parts[:2])
+            top_dir = "/".join(parts[:-1][:2])
         else:
             top_dir = "root"
         dir_counter[top_dir] += 1
@@ -46,8 +48,9 @@ def extract_change_metadata(
     top_dirs = dir_counter.most_common(5)
     top_exts = ext_counter.most_common(5)
 
-    # 대규모 리팩토링/마이그레이션 판정 (30개 이상 파일 또는 4개 이상의 디렉토리 분산)
-    is_large_scale = total_files >= 30 or (total_files >= 20 and len(dir_counter) >= 4)
+    # 새 파일을 많이 추가한 것과 구분하려고, 한 커밋에서 고치거나 옮긴 기존 파일 수로 판정한다
+    restructured_files = (stats or {}).get("maxRestructuredFiles", 0)
+    is_large_scale = restructured_files >= LARGE_SCALE_FILES_PER_COMMIT
 
     # 포맷팅 텍스트 생성
     dir_summary = ", ".join([f"`{d}`: {cnt}개({cnt/total_files*100:.0f}%)" for d, cnt in top_dirs])
@@ -57,13 +60,9 @@ def extract_change_metadata(
         f"- **총 수정 파일 수**: {total_files}개 (핵심 대표 경로 15~25개 심층 분석)",
         f"- **주요 변경 디렉터리**: {dir_summary}",
         f"- **주요 확장자 분포**: {ext_summary}",
+        f"- **대규모 구조 변경**: {'예' if is_large_scale else '아니요'} "
+        f"(한 커밋에서 수정하거나 이동한 기존 파일 최대 {restructured_files}개)",
     ]
-
-    if is_large_scale:
-        lines.append(
-            f"- **마이그레이션/전역 변경 감지**: 대규모 구조 변경 또는 전사적 리팩토링 특성을 보임 "
-            f"({len(dir_counter)}개 이상의 디렉토리에 걸친 광범위한 영향력)"
-        )
 
     summary_text = "\n".join(lines)
 

@@ -44,7 +44,8 @@ FEATURE_EXTRACTION_PROMPT = """당신은 개발자의 Git 커밋 히스토리와
 
 1. **전체 변경 규모 및 메타데이터 (migrationMeta)**:
    - 개발자가 수정한 전체 파일 수와 디렉토리 분포를 확인하십시오.
-   - 30개 이상의 파일 또는 광범위한 리팩토링이 확인될 경우, 'isLargeScale': true로 설정하고, 대표적인 15~25개 파일을 선별한 배경 맥락을 'scopeDescription'에 명시하십시오.
+   - 'isLargeScale'은 위 통계의 '대규모 구조 변경' 값(예: true, 아니요: false)을 그대로 따르십시오. 아니요이면 파일 수가 많아도 대규모 리팩토링이나 마이그레이션으로 표현하지 마십시오.
+   - 대표 파일을 선별한 배경 맥락을 'scopeDescription'에 명시하고, 판정 기준은 설명하지 마십시오.
 
 2. **인프라 및 환경 설정 기여 (infraAndDevOps)**:
    - '인프라 및 빌드/배포 환경 설정 변경 내역'에 Docker, CI/CD, Terraform, Nginx, 패키지 설정(package.json 등), 빌드 스크립트 등의 기여가 있는 경우 이를 독립적으로 포착하십시오.

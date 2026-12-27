@@ -1,6 +1,6 @@
 import os
 import subprocess
-from typing import List, Dict
+from typing import List
 
 from binaryornot.check import is_binary
 
@@ -39,7 +39,7 @@ def get_all_files(dir_path: str) -> List[str]:
                 continue
 
             rel_path = os.path.relpath(os.path.join(root, filename), dir_path)
-            files.append(rel_path)
+            files.append(rel_path.replace("\\", "/"))
 
     return files
 
@@ -48,15 +48,15 @@ def get_git_tracked_files(dir_path: str) -> List[str]:
     """git ls-files로 추적 중인 파일만 반환. git 환경이 아니면 get_all_files로 fallback."""
     try:
         result = subprocess.run(
-            ["git", "ls-files"],
+            ["git", "ls-files", "-z"],
             cwd=dir_path,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="ignore",
         )
-        if result.returncode == 0 and result.stdout.strip():
-            return [f for f in result.stdout.strip().split("\n") if f]
+        if result.returncode == 0 and result.stdout:
+            return [f for f in result.stdout.split("\0") if f]
     except Exception:
         pass
     return get_all_files(dir_path)

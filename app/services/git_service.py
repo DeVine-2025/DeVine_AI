@@ -376,7 +376,7 @@ IGNORED_CONTRIBUTOR_FILES = (*IGNORED_DIFF_EXTENSIONS, "package-lock.json", "pnp
 def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
     try:
         diff_result = subprocess.run(
-            ["git", "show", "--format=", "--unified=3", commit_hash],
+            ["git", "-c", "core.quotepath=off", "show", "-M", "--format=", "--unified=3", commit_hash],
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -389,6 +389,7 @@ def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
         current_is_ignored = False
         added_lines = []
         deleted_lines = []
+        renamed = False
 
         for line in diff_result.stdout.split("\n"):
             if line.startswith("diff --git"):
@@ -396,7 +397,8 @@ def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
                     files.append({
                         "path": current_file,
                         "added": added_lines,
-                        "deleted": deleted_lines
+                        "deleted": deleted_lines,
+                        "renamed": renamed
                     })
                 parts = line.split(" b/")
                 current_file = parts[-1] if len(parts) > 1 else None
@@ -404,6 +406,9 @@ def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
                 current_is_ignored = ext in IGNORED_DIFF_EXTENSIONS
                 added_lines = []
                 deleted_lines = []
+                renamed = False
+            elif line.startswith("rename from "):
+                renamed = True
             elif not current_is_ignored:
                 if line.startswith("+") and not line.startswith("+++"):
                     added_lines.append(line[1:])
@@ -414,7 +419,8 @@ def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
             files.append({
                 "path": current_file,
                 "added": added_lines,
-                "deleted": deleted_lines
+                "deleted": deleted_lines,
+                "renamed": renamed
             })
 
         total_added = sum(len(f["added"]) for f in files)
@@ -442,6 +448,7 @@ def analyze_contributor_changes(
     commit_messages = []
     total_added = 0
     total_deleted = 0
+    max_restructured = 0
 
     for commit in commits:
         commit_messages.append(commit["message"])
@@ -449,6 +456,7 @@ def analyze_contributor_changes(
 
         total_added += diff["stats"]["added"]
         total_deleted += diff["stats"]["deleted"]
+        max_restructured = max(max_restructured, sum(1 for f in diff["files"] if f["renamed"] or f["deleted"]))
 
         for file in diff["files"]:
             path = file["path"]
@@ -477,7 +485,8 @@ def analyze_contributor_changes(
             "totalCommits": len(commits),
             "totalAdded": total_added,
             "totalDeleted": total_deleted,
-            "filesModified": len(file_changes)
+            "filesModified": len(file_changes),
+            "maxRestructuredFiles": max_restructured
         },
         "commitMessages": commit_messages
     }
@@ -580,6 +589,25 @@ def get_all_contributors_summary(dir_path: str, exclude_author: str = None, excl
                 contributor["files"][path] = contributor["files"].get(path, 0) + int(added)
 
         return contributors
+    except Exception:
+        return {}
+
+
+def get_rename_history(dir_path: str) -> Dict[str, str]:
+    """전체 기록에서 옮기거나 이름을 바꾼 파일의 {이전 경로: 바뀐 경로}. 같은 경로가 여러 번이면 최신 것을 쓴다."""
+    try:
+        result = subprocess.run(
+            ["git", "log", "-M", "--diff-filter=R", "--name-status", "-z", "--format="],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            cwd=dir_path
+        )
+        renames: Dict[str, str] = {}
+        for old, new in re.findall(r"(?:^|\0)\s*R\d+\0([^\0]+)\0([^\0]+)(?=\0|$)", result.stdout):
+            renames.setdefault(old, new)
+        return renames
     except Exception:
         return {}
 

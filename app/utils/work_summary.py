@@ -1,9 +1,13 @@
 import posixpath
-from typing import Any, Dict, Iterable, Set
+from collections import Counter
+from typing import Any, Dict, Iterable, Optional, Set
 
 from app.utils.infra_detector import is_infra_file
 
 NON_FEATURE_MARKERS = (".stories.", ".config.")
+GENERATED_DIRS = {"node_modules", ".next", "__pycache__", ".venv", "venv"}
+GENERATED_ROOT_DIRS = {"vendor", "dist", "build", "coverage"}
+MAX_DIRECTORIES = 25
 MAX_AREAS = 12
 MAX_FILES_PER_AREA = 3
 MAX_CONTRIBUTORS = 10
@@ -19,13 +23,40 @@ def _group_by_directory(lines_by_path: Dict[str, int]) -> list:
     return sorted(areas.items(), key=lambda area: sum(area[1].values()), reverse=True)
 
 
-def summarize_author_work(files: Dict[str, Any], valid_paths: Set[str]) -> str:
-    """본인이 많이 작성한 폴더와 파일을 줄 수 순으로 요약한다. 지금 저장소에 없는 파일은 뺀다."""
-    lines_by_path = {
-        path: data["totalAdded"] for path, data in files.items()
-        if path in valid_paths and data["totalAdded"] > 0 and not is_infra_file(path)
-        and not any(marker in path for marker in NON_FEATURE_MARKERS)
-    }
+def _current_path(path: str, valid_paths: Set[str], renames: Dict[str, str]) -> Optional[str]:
+    seen = set()
+    while path not in valid_paths:
+        if path in seen or path not in renames:
+            return None
+        seen.add(path)
+        path = renames[path]
+    return path
+
+
+def _is_generated(path: str) -> bool:
+    folders = path.split("/")[:-1]
+    return bool(folders) and (folders[0] in GENERATED_ROOT_DIRS or not GENERATED_DIRS.isdisjoint(folders))
+
+
+def summarize_directories(paths: Iterable[str]) -> str:
+    """파일이 많은 폴더부터 파일 수를 적는다."""
+    counts = Counter(posixpath.dirname(path) or "(루트)" for path in paths if not _is_generated(path))
+    return "\n".join(f"- {directory}: {count}개" for directory, count in counts.most_common(MAX_DIRECTORIES))
+
+
+def summarize_author_work(
+    files: Dict[str, Any], valid_paths: Set[str], renames: Optional[Dict[str, str]] = None
+) -> str:
+    """본인이 많이 작성한 폴더와 파일을 줄 수 순으로 요약한다. 옮긴 파일은 현재 경로로 합치고, 없어진 파일은 뺀다."""
+    lines_by_path: Dict[str, int] = {}
+    for original, data in files.items():
+        path = _current_path(original, valid_paths, renames or {})
+        if path is None or data["totalAdded"] <= 0 or is_infra_file(path) or _is_generated(path):
+            continue
+        if any(marker in path for marker in NON_FEATURE_MARKERS):
+            continue
+        lines_by_path[path] = lines_by_path.get(path, 0) + data["totalAdded"]
+
     summary = []
     for directory, names in _group_by_directory(lines_by_path)[:MAX_AREAS]:
         top = sorted(names.items(), key=lambda item: item[1], reverse=True)[:MAX_FILES_PER_AREA]

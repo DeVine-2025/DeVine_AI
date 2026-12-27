@@ -9,6 +9,7 @@ from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.cost_guard import CostGuard
 from app.services.orchestration.report_assembler import assemble_report
 from app.services.orchestration.validators.path_validator import PathValidator
+from app.utils.work_summary import summarize_directories
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class OrchestrationPipeline:
         change_metadata: str = "",
         infra_changes: str = "",
         author_work: str = "",
+        is_large_scale: bool = False,
     ) -> OrchestrationResult:
         start_time = time.time()
         metrics = OrchestrationMetrics()
@@ -119,6 +121,11 @@ class OrchestrationPipeline:
         )
         metrics.path_stats = path_stats
         logger.info(f"[OrchestrationPipeline] 가드레일 완료: {path_stats}")
+        validated_stage1["migrationMeta"] = {
+            **validated_stage1.get("migrationMeta", {}),
+            "totalFilesModified": files_modified,
+            "isLargeScale": is_large_scale,
+        }
 
         # -------------------------------------------------------------
         # Stage 2: Insight Agent (Evaluation & High-level insights)
@@ -131,6 +138,8 @@ class OrchestrationPipeline:
             total_lines=total_lines,
             development_period=development_period,
             verified_feature_result=validated_stage1,
+            tech_stack=tech_stack,
+            directory_summary=summarize_directories(valid_paths),
         )
         metrics.stage2_elapsed_sec = round(time.time() - stage2_start, 2)
         metrics.stage2_model = stage2.model
