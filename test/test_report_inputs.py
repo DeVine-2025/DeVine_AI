@@ -480,7 +480,9 @@ def test_file_kept_in_a_merge_despite_deletion_is_still_mine(git_repo):
     git("checkout", "-q", "work")
     commit("feat: 작업", {"src/A.py": "a = 1\nmine = 1\n"})
     git("checkout", "-q", "-")
-    subprocess.run(["git", "merge", "work"], cwd=path, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.name=tester", "-c", "user.email=tester@example.com", "merge", "work"],
+        cwd=path, capture_output=True)
     commit("merge: 파일 유지")
     assert (path / "src/A.py").exists()
     assert author_paths_of(path) == {"src/A.py"}
