@@ -7,11 +7,13 @@ Analyzer 서비스 임베딩 통합 테스트
     pytest test/test_analyzer_embedding.py -v -s
 """
 
+import asyncio
 import contextlib
+import time
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from app.services.analyzer_service import analyzer_service
-from app.dtos.request_dto import ReportGenerationReq
+from app.dtos.request_dto import ReportGenerationReq, ReportGenerationSyncReq
 
 
 # Mock 데이터
@@ -84,7 +86,7 @@ def mock_services():
         mock_commit_count.return_value = 100
         mock_contributor.return_value = {
             "stats": {"totalCommits": 50, "totalAdded": 1000, "totalDeleted": 200, "filesModified": 10},
-            "files": {},
+            "files": {"file1.js": {"commits": 1, "changes": []}},
             "commitMessages": ["test commit 1", "test commit 2"]
         }
         mock_all_contributors.return_value = {}
@@ -102,6 +104,41 @@ def mock_services():
             "embedding": mock_embedding,
             "embedding_callback": mock_embedding_callback
         }
+
+
+@pytest.mark.asyncio
+async def test_failed_embedding_callbacks_do_not_fail_the_report(mock_request, mock_services):
+    mock_services["embedding_callback"].side_effect = RuntimeError("전송 실패")
+    failure = "app.services.analyzer_service.callback_service.send_embedding_failure"
+    with patch(failure, new_callable=AsyncMock, side_effect=RuntimeError("전송 실패")) as embedding_failure:
+        await analyzer_service.analyze_and_callback(mock_request)
+    embedding_failure.assert_called_once()
+    mock_services["callback_success"].assert_called_once()
+    mock_services["callback_failure"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sync_report_does_not_block_other_requests(mock_request, mock_services):
+    def slow_lookup(token):
+        time.sleep(0.3)
+        return "test_user", "test@example.com"
+
+    mock_services["github"].side_effect = slow_lookup
+    fields = ReportGenerationSyncReq.model_fields
+    request = ReportGenerationSyncReq(**{key: value for key, value in mock_request.model_dump().items() if key in fields})
+    report = asyncio.create_task(analyzer_service.analyze_sync(request))
+    started = time.monotonic()
+    await asyncio.sleep(0.01)
+    assert time.monotonic() - started < 0.2
+    assert (await report)["status"] == "SUCCESS"
+
+
+@pytest.mark.asyncio
+async def test_clone_is_removed_when_preparation_fails(mock_request, mock_services):
+    with patch("app.services.analyzer_service.create_mailmap", side_effect=OSError("쓰기 실패")):
+        await analyzer_service.analyze_and_callback(mock_request)
+    mock_services["callback_failure"].assert_called_once()
+    mock_services["cleanup"].assert_called_once_with("/tmp/test_repo")
 
 
 class TestAnalyzerEmbedding:

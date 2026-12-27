@@ -103,7 +103,7 @@ def test_path_validator_keeps_dot_directories_and_drops_unknown_infra_files():
     })
     assert result["codeInsights"][0]["codeLocation"] == ["src/app.py"]
     assert result["infraAndDevOps"]["keyFiles"] == [".github/workflows/ci.yml"]
-    assert stats == {"total_checked": 3, "valid_exact": 2, "corrected": 0, "removed_hallucinations": 1}
+    assert stats == {"total_checked": 3, "valid_exact": 2, "corrected": 0, "removed_hallucinations": 1, "removed_claims": 0}
 
 
 @pytest.mark.parametrize("raw, expected", [

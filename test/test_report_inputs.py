@@ -1,9 +1,20 @@
+import json
 import subprocess
 
 import pytest
 
+from app.errors.exceptions import AnalysisException, NoContributionException
+from app.llm.base import LlmResult, LlmUsage
+from app.llm.runner import LlmRunner
+from app.services import analyzer_service as analyzer_module
 from app.services.analyzer_service import analyzer_service
-from app.services.git_service import analyze_contributor_changes, get_rename_history, iter_commit_diffs
+from app.services.git_service import (
+    MAX_STORED_DIFF_CHARS,
+    analyze_contributor_changes,
+    get_all_contributors_summary,
+    get_rename_history,
+    iter_commit_diffs,
+)
 from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.pipeline import OrchestrationPipeline
 from app.services.orchestration.agents.feature_agent import FeatureAgent
@@ -18,7 +29,8 @@ from app.utils.infra_detector import is_infra_file
 from app.utils.metadata_extractor import extract_change_metadata
 from app.utils.tree_builder import get_all_relative_file_paths
 from app.utils.work_summary import current_author_paths, summarize_author_work
-from .test_orchestration import FakeLlm
+from .test_llm_runner import FakeClient
+from .test_orchestration import FakeLlm, sample
 
 
 @pytest.fixture
@@ -123,7 +135,7 @@ def test_moving_many_files_is_a_large_scale_refactoring(git_repo):
     changes = changes_of(path)
     meta = extract_change_metadata(changes["files"], changes["stats"])
     assert meta["is_large_scale_refactoring"] is True
-    assert "다수 파일 일괄 변경**: 예 (한 커밋에서 수정하거나 이동한 기존 파일 최대 40개)" in meta["summary_text"]
+    assert "다수 파일 일괄 변경**: 예 (한 커밋에서 수정, 이동, 삭제한 기존 파일 최대 40개)" in meta["summary_text"]
 
 
 def test_formatting_many_files_is_not_called_refactoring(git_repo):
@@ -355,3 +367,389 @@ def test_unreadable_commit_is_reported_instead_of_ignored(git_repo):
     commit("feat: 추가", {"a.py": "a = 1\n"})
     with pytest.raises(RuntimeError):
         list(iter_commit_diffs(str(path), ["0" * 40]))
+
+
+@pytest.mark.parametrize("name, email, mine", [
+    ("tester", "other@example.com", False),
+    ("tester", "123+mate@users.noreply.github.com", False),
+    ("별명", "Tester@Example.com", True),
+    ("별명", "second@example.com", True),
+    ("별명", "123+tester@users.noreply.github.com", True),
+    ("tester2", "tester2@example.com", False),
+    ("별명", "mytester@example.com", False),
+    ("별명", "123+tester2@users.noreply.github.com", False),
+])
+def test_only_exact_author_matches_are_mine(git_repo, name, email, mine):
+    path, git, commit = git_repo
+    commit("feat: 내 작업", {"mine.py": "a = 1\n"})
+    (path / "other.py").write_text("b = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("-c", f"user.name={name}", "-c", f"user.email={email}", "commit", "-m", "feat: 다른 작업")
+    emails = ["tester@example.com", "second@example.com"]
+    changes = analyze_contributor_changes(str(path), "tester", emails[0], emails)
+    assert changes["stats"]["totalCommits"] == changes["stats"]["totalAdded"] == (2 if mine else 1)
+    assert ("other.py" in changes["files"]) is mine
+    others = get_all_contributors_summary(str(path), exclude_author="tester", exclude_emails=emails)
+    assert list(others) == ([] if mine else [name])
+
+
+def test_name_is_used_only_without_emails(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 내 작업", {"mine.py": "a = 1\n"})
+    commit("feat: 팀원 작업", {"other.py": "a = 1\n"}, author="tester2")
+    assert set(analyze_contributor_changes(str(path), "tester")["files"]) == {"mine.py"}
+
+
+def author_paths_of(path):
+    return current_author_paths(
+        changes_of(path)["files"], get_all_relative_file_paths(str(path)), get_rename_history(str(path)))
+
+
+def test_file_recreated_by_a_teammate_is_not_mine(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "a = 1\nb = 2\n", "src/keep.py": "k = 1\n"})
+    git("rm", "-q", "src/A.py")
+    commit("refactor: 삭제", author="mate")
+    commit("feat: 새 파일", {"src/A.py": "class Mate:\n    pass\n"}, author="mate")
+    assert correct_path(path, "src/A.py") is None
+    assert "A.py" not in work_summary_of(path)
+    assert changes_of(path)["stats"]["totalAdded"] == 3
+
+    commit("feat: 새 파일에 작업", {"src/A.py": "class Mate:\n    pass\nmine = 1\n"})
+    assert correct_path(path, "src/A.py") == "src/A.py"
+    assert "A.py +1" in work_summary_of(path)
+
+
+def test_file_i_deleted_and_a_teammate_recreated_is_not_mine(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "a = 1\n"})
+    git("rm", "-q", "src/A.py")
+    commit("refactor: 삭제")
+    commit("feat: 새 파일", {"src/A.py": "class Mate:\n    pass\n"}, author="mate")
+    assert author_paths_of(path) == set()
+
+
+def test_moved_file_recreated_by_a_teammate_is_not_mine(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "a = 1\n" * 20})
+    git("mv", "src/A.py", "src/B.py")
+    commit("refactor: 이동", author="mate")
+    git("rm", "-q", "src/B.py")
+    commit("refactor: 삭제", author="mate")
+    commit("feat: 새 파일", {"src/B.py": "class Mate:\n    pass\n"}, author="mate")
+    assert author_paths_of(path) == set()
+
+
+def test_deleted_file_does_not_follow_an_older_move_of_the_same_path(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "mate = 1\n" * 20}, author="mate")
+    git("mv", "src/A.py", "src/B.py")
+    commit("refactor: 이동", author="mate")
+    commit("feat: 추가", {"src/A.py": "mine = 1\n"})
+    git("rm", "-q", "src/A.py")
+    commit("refactor: 삭제", author="mate")
+    assert author_paths_of(path) == set()
+
+
+def test_restored_file_is_still_mine(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "a = 1\n"})
+    git("rm", "-q", "src/A.py")
+    commit("refactor: 삭제", author="mate")
+    commit("revert: 되돌리기", {"src/A.py": "a = 1\n"}, author="mate")
+    assert author_paths_of(path) == {"src/A.py"}
+
+
+def test_teammates_file_i_deleted_is_not_mine_after_restore(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "a = 1\n"}, author="mate")
+    git("rm", "-q", "src/A.py")
+    commit("refactor: 삭제")
+    commit("revert: 되돌리기", {"src/A.py": "a = 1\n"}, author="mate")
+    assert author_paths_of(path) == set()
+
+
+def test_file_kept_in_a_merge_despite_deletion_is_still_mine(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 추가", {"src/A.py": "a = 1\n", "other.py": "a = 1\n"}, author="mate")
+    git("branch", "work")
+    git("rm", "-q", "src/A.py")
+    commit("refactor: 삭제", author="mate")
+    git("checkout", "-q", "work")
+    commit("feat: 작업", {"src/A.py": "a = 1\nmine = 1\n"})
+    git("checkout", "-q", "-")
+    subprocess.run(["git", "merge", "work"], cwd=path, capture_output=True)
+    commit("merge: 파일 유지")
+    assert (path / "src/A.py").exists()
+    assert author_paths_of(path) == {"src/A.py"}
+
+
+def test_late_code_of_a_long_file_is_kept(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 추가", {"large.py": "x\n" * 1001 + "def late(): pass\n"})
+    changes = changes_of(path)
+    assert changes["stats"]["totalAdded"] == 1002
+    assert "def late" in budget_file_changes_v3(changes["files"])[0]
+
+
+def test_huge_file_keeps_late_declarations_within_the_stored_limit(git_repo):
+    path, _, commit = git_repo
+    body = "".join(f"value_{i} = compute({i})\n" for i in range(20_000))
+    commit("feat: 추가", {"huge.py": body + "def late(): pass\n" + body})
+    changes = changes_of(path)
+    entry = changes["files"]["huge.py"]["changes"][0]
+    assert entry["addedCount"] == 40_001
+    assert sum(map(len, entry["added"])) <= MAX_STORED_DIFF_CHARS
+    business, _, _ = budget_file_changes_v3(changes["files"])
+    assert "def late" in business and len(business) <= 6100
+
+
+def test_adding_lines_to_many_existing_files_is_a_bulk_change(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 추가", {f"src/f{i}.py": "a = 1\n" for i in range(30)}, author="mate")
+    commit("feat: 줄 추가", {f"src/f{i}.py": "a = 1\nb = 2\n" for i in range(30)})
+    changes = changes_of(path)
+    assert changes["stats"]["maxRestructuredFiles"] == 30
+    assert extract_change_metadata(changes["files"], changes["stats"])["is_large_scale_refactoring"]
+
+
+def test_lock_files_are_neither_evidence_nor_work(git_repo):
+    path, _, commit = git_repo
+    kept = {"package.json", "src/MemberBlock.java", "src/한글 파일.py", "src/env/a.py", "vendor/b.py", "build/c.py"}
+    locks = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "web/package-lock.json", "web/pnpm-lock.yaml", "src/logo.png"}
+    commit("feat: 추가", {name: "a\n" for name in kept | locks})
+    assert get_all_relative_file_paths(str(path)) == kept
+    assert set(changes_of(path)["files"]) == kept
+
+
+class AnswerLlm:
+    def __init__(self, answer):
+        self.answer = answer
+        self.request = None
+
+    async def generate_json(self, request):
+        self.request = request
+        return LlmResult(self.answer, LlmUsage(10, 5), "fake")
+
+
+async def report_of(path, monkeypatch, feature_llm, insight_llm=None):
+    pipeline = OrchestrationPipeline(
+        FeatureAgent(feature_llm), InsightAgent(insight_llm or FakeLlm(INSIGHT_SCHEMA)), CostGuard("fake", 0.08))
+    monkeypatch.setattr(analyzer_module, "create_pipeline", lambda: pipeline)
+    return await analyzer_service._analyze_contributor(
+        str(path), "https://github.com/test/repo", "tester", "tester@example.com",
+        ["PYTHON", "DOCKER"], ["tester@example.com"])
+
+
+def feature(name, *paths):
+    return {"name": name, "implementation": ["구현"], "codeLocation": list(paths), "details": ["세부"]}
+
+
+def feature_answer(features, infra_files=("ci/none.yml",)):
+    answer = sample(FEATURE_SCHEMA)
+    answer["techstacks"] = ["PYTHON", "DOCKER"]
+    answer["implementedFeatures"] = [{"category": "분류", "categoryNumber": 1, "features": features}]
+    answer["codeInsights"] = []
+    answer["keyImplementations"] = [
+        {"title": f"{item['name']} 연동", "description": "설명", "capabilities": ["역량"]} for item in features
+    ]
+    answer["projectSummary"] = {
+        "implemented": [f"{item['name']} 작업 완료" for item in features],
+        "notImplemented": [],
+    }
+    answer["infraAndDevOps"] = {
+        "hasInfraWork": True, "technologies": ["Actions"], "summary": "배포 자동화", "keyFiles": list(infra_files)}
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_claims_backed_only_by_teammates_files_are_removed(git_repo, monkeypatch):
+    path, git, commit = git_repo
+    commit("feat: 팀원 작업", {"src/pay.py": "a = 1\n", ".github/workflows/ci.yml": "on: push\n"}, author="mate")
+    commit("feat: 내 작업", {"src/login.py": "a = 1\n", "src/old.py": "b = 1\n"})
+    git("rm", "-q", "src/old.py")
+    commit("refactor: 삭제")
+    commit("feat: 새 파일", {"src/old.py": "class Mate:\n    pass\n"}, author="mate")
+    insight = FakeLlm(INSIGHT_SCHEMA)
+    report = await report_of(path, monkeypatch, AnswerLlm(feature_answer([
+        feature("팀원 결제", "src/pay.py"),
+        feature("내 로그인", "src/login.py", "src/pay.py"),
+        feature("지워진 내 기능", "src/old.py"),
+        feature("없는 경로 기능", "src/unknown/none.py"),
+    ], infra_files=[".github/workflows/ci.yml"])), insight)
+
+    detail = report["detail"]
+    kept = detail["implementedFeatures"][0]["features"]
+    assert [(item["name"], item["codeLocation"]) for item in kept] == [
+        ("내 로그인", ["src/login.py"]), ("지워진 내 기능", []), ("없는 경로 기능", [])]
+    assert detail["infraAndDevOps"] == {"hasInfraWork": False, "technologies": [], "summary": "", "keyFiles": []}
+    assert report["techstacks"] == ["PYTHON"]
+    assert "팀원 결제" not in str(report) and "팀원 결제" not in insight.request.prompt
+    assert "배포 자동화" not in insight.request.prompt
+    assert detail["projectSummary"]["implemented"] == ["내 로그인", "지워진 내 기능"]
+    assert report["main"]["keyImplementations"][0] == {
+        "title": "내 로그인", "description": "구현", "capabilities": ["분류"]}
+
+
+@pytest.mark.parametrize("paths, kept", [
+    (["src/pay.py"], False),
+    (["src/pay.py", "src/fake.py"], False),
+    (["src/fake.py", "src/pay.py", "src/none.py"], False),
+    (["src/pay.py", "src/login.py"], True),
+    (["src/pay.py", "src/deleted.py"], True),
+    (["src/pay.py", "lib/Card.py"], True),
+    (["src/fake.py"], True),
+    ([], True),
+])
+def test_unknown_paths_do_not_protect_a_teammates_claim(paths, kept):
+    validator = PathValidator(
+        {"src/pay.py", "src/login.py", "src/a/Card.py", "src/b/Card.py"},
+        author_paths={"src/login.py", "src/a/Card.py"},
+        touched_paths={"src/login.py", "src/a/Card.py", "src/deleted.py"})
+    result, _ = validator.validate_feature_analysis(feature_answer([feature("기능", *paths)], infra_files=paths))
+    assert bool(result["implementedFeatures"]) is kept
+    assert result["infraAndDevOps"]["hasInfraWork"] is kept
+
+
+@pytest.mark.asyncio
+async def test_own_infra_work_is_kept(git_repo, monkeypatch):
+    path, _, commit = git_repo
+    commit("ci: 추가", {"Dockerfile": "FROM python\n", "src/login.py": "a = 1\n"})
+    report = await report_of(path, monkeypatch, AnswerLlm(feature_answer([feature("로그인", "src/login.py")])))
+    assert report["detail"]["infraAndDevOps"]["summary"] == "배포 자동화"
+    assert report["techstacks"] == ["PYTHON", "DOCKER"]
+    assert report["detail"]["projectSummary"]["implemented"] == ["로그인 작업 완료"]
+
+
+@pytest.mark.asyncio
+async def test_infra_only_contribution_makes_a_report(git_repo, monkeypatch):
+    path, _, commit = git_repo
+    commit("ci: 추가", {"Dockerfile": "FROM python\n"})
+    answer = feature_answer([], infra_files=["Dockerfile"])
+    answer["implementedFeatures"] = []
+    client = FakeClient("p", json.dumps(answer))
+    report = await report_of(path, monkeypatch, LlmRunner([client], base_delay=0))
+    assert client.calls == 1
+    assert report["detail"]["infraAndDevOps"]["keyFiles"] == ["Dockerfile"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_implementations, made", [
+    ([], False),
+    ([{"title": "로그인", "description": "구현", "capabilities": []}], True),
+])
+async def test_report_needs_own_work_after_infra_is_dropped(git_repo, monkeypatch, key_implementations, made):
+    path, _, commit = git_repo
+    commit("feat: 내 작업", {"src/login.py": "a = 1\n"})
+    answer = feature_answer([], infra_files=["Dockerfile"])
+    answer["implementedFeatures"] = []
+    answer["keyImplementations"] = key_implementations
+    insight = FakeLlm(INSIGHT_SCHEMA)
+    if made:
+        report = await report_of(path, monkeypatch, AnswerLlm(answer), insight)
+        assert report["main"]["keyImplementations"] == key_implementations
+    else:
+        with pytest.raises(AnalysisException):
+            await report_of(path, monkeypatch, AnswerLlm(answer), insight)
+    assert (insight.request is not None) is made
+
+
+def test_git_failure_is_not_reported_as_no_contribution(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "none"))
+    with pytest.raises(RuntimeError, match="커밋 목록"):
+        changes_of(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_report_fails_when_every_claim_is_a_teammates(git_repo, monkeypatch):
+    path, _, commit = git_repo
+    commit("feat: 팀원 작업", {"src/pay.py": "a = 1\n"}, author="mate")
+    commit("feat: 내 작업", {"src/login.py": "a = 1\n"})
+    with pytest.raises(AnalysisException):
+        await report_of(path, monkeypatch, AnswerLlm(feature_answer([feature("팀원 결제", "src/pay.py")])))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mine", [{}, {"logo.png": "x", "yarn.lock": "x"}])
+async def test_no_own_code_fails_before_calling_a_model(git_repo, monkeypatch, mine):
+    path, _, commit = git_repo
+    commit("feat: 팀원 작업", {"src/pay.py": "a = 1\n"}, author="mate")
+    if mine:
+        commit("chore: 이미지", mine)
+    llm = FakeLlm(FEATURE_SCHEMA)
+    with pytest.raises(NoContributionException):
+        await report_of(path, monkeypatch, llm)
+    assert llm.request is None
+
+
+def test_lines_that_look_like_diff_headers_are_counted(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 추가", {"a.js": "let count = 0;\n", "b.sql": "-- 설명\nselect 1;\n"}, author="mate")
+    commit("feat: 수정", {"a.js": "let count = 0;\n++count;\n", "b.sql": "select 1;\n"})
+    changes = changes_of(path)
+    assert (changes["stats"]["totalAdded"], changes["stats"]["totalDeleted"]) == (1, 1)
+    assert changes["files"]["a.js"]["changes"][0]["added"] == ["++count;"]
+    assert changes["files"]["b.sql"]["changes"][0]["deleted"] == ["-- 설명"]
+
+
+@pytest.mark.parametrize("sizes, limit", [
+    ([2000] * 20 + [70] * 15, 60_000),
+    ([2000] + [70] * 34, 13_000),
+    ([400] * 35, 6_000),
+])
+def test_diff_stays_within_the_total_limit(sizes, limit):
+    files = {f"src/file{i}.py": file_entry(change(["a=0"] * size + [f"def late{i}(): pass"])) for i, size in enumerate(sizes)}
+    business, _, truncated = budget_file_changes_v3(files, max_business_chars=limit, max_infra_chars=0)
+    assert limit * 0.8 <= len(business) <= limit
+    assert truncated
+    assert business.count("=== src/file") == business.count("def late") == 35
+
+
+@pytest.mark.parametrize("files, truncated", [
+    ({f"src/f{i}.py": file_entry(change(["a"])) for i in range(35)}, False),
+    ({f"src/f{i}.py": file_entry(change(["a"])) for i in range(36)}, True),
+    ({"a.py": file_entry(change(["a = 0"] * 2000))}, True),
+    ({"a.py": file_entry(*[change(["a = 0"] * 150)] * 9)}, True),
+])
+def test_truncated_flag_covers_files_commits_and_bodies(files, truncated):
+    assert budget_file_changes_v3(files)[2] is truncated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mine, key_files, has_docker", [
+    ({"src/login.py": "a = 1\n"}, ["Dockerfile"], False),
+    ({"src/login.py": "a = 1\n"}, ["src/login.py"], False),
+    ({"src/login.py": "a = 1\n", "package.json": "{}\n"}, ["Dockerfile"], False),
+    ({"src/login.py": "a = 1\n", "package.json": "{}\n"}, ["package.json"], False),
+    ({"src/login.py": "a = 1\n", "README.md": "docker compose up\n"}, [], False),
+    ({"api/Dockerfile": "FROM python\n"}, ["api/Dockerfile"], True),
+    ({"compose.yaml": "services: {}\n"}, ["compose.yaml"], True),
+    ({".github/workflows/ci.yml": "run: docker build .\n"}, [".github/workflows/ci.yml"], True),
+    ({"src/runner.py": "import docker\n"}, [], True),
+])
+async def test_docker_needs_evidence_in_own_changes(git_repo, monkeypatch, mine, key_files, has_docker):
+    path, _, commit = git_repo
+    commit("ci: 팀원 작업", {"Dockerfile": "FROM node\n"}, author="mate")
+    commit("feat: 내 작업", mine)
+    answer = feature_answer([feature("내 작업", *list(mine)[:1])], infra_files=key_files)
+    answer["infraAndDevOps"].update(technologies=["Docker", "npm"], summary="Docker 이미지 구성")
+    insight = FakeLlm(INSIGHT_SCHEMA)
+    report = await report_of(path, monkeypatch, AnswerLlm(answer), insight)
+    assert ("DOCKER" in report["techstacks"]) is has_docker
+    if not has_docker:
+        assert "Docker 이미지 구성" not in str(report) + insight.request.prompt
+        assert "Docker" not in report["detail"]["infraAndDevOps"]["technologies"]
+
+
+@pytest.mark.asyncio
+async def test_unverified_feature_is_not_promoted_to_key_implementation(git_repo, monkeypatch):
+    path, _, commit = git_repo
+    commit("feat: 팀원 작업", {"src/pay.py": "a = 1\n"}, author="mate")
+    commit("feat: 내 작업", {"src/login.py": "a = 1\n"})
+    answer = feature_answer([
+        feature("Payment", "src/pay.py"), feature("Ghost", "src/no-such.py"), feature("Login", "src/login.py")])
+    answer["keyImplementations"] = [{"title": "Login", "description": "설명", "capabilities": []}]
+    answer["projectSummary"]["implemented"] = ["Login"]
+    report = await report_of(path, monkeypatch, AnswerLlm(answer))
+    assert [item["title"] for item in report["main"]["keyImplementations"]] == ["Login"]
+    assert report["detail"]["projectSummary"]["implemented"] == ["Login"]

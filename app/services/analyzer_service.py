@@ -25,8 +25,9 @@ from app.utils.file_reader import get_code_files, count_lines
 from app.utils.tech_detector import detect_tech_stack
 from app.utils.tree_builder import build_project_tree, get_all_relative_file_paths
 from app.utils.text_processor import extract_embedding_text
-from app.errors.exceptions import AuthorMatchException
+from app.errors.exceptions import AuthorMatchException, NoContributionException
 from app.services.orchestration.factory import create_pipeline
+from app.services.orchestration.validators.infra_filter import find_container_techstacks
 from app.utils.work_summary import current_author_paths, summarize_author_work, summarize_other_contributors
 from app.utils.diff_budgeter import budget_commit_messages, budget_file_changes_v3, budget_tree_structure
 from app.utils.metadata_extractor import extract_change_metadata
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 class AnalyzerService:
-    def _clone_and_get_user_info(self, request: ReportGenerationReq) -> tuple:
+    def _clone_and_get_user_info(self, request: Union[ReportGenerationReq, ReportGenerationSyncReq]) -> tuple:
         author_name, author_email = get_github_user_from_token(request.githubToken)
         author_emails = request.authorEmails if request.authorEmails else [author_email]
         log_prefix = f"[detail:{request.detailReportId}, main:{request.mainReportId}]"
@@ -61,7 +62,11 @@ class AnalyzerService:
         temp_dir = clone_repository(request.gitUrl, request.githubToken, settings.temp_dir)
         logger.info(f"{log_prefix} Git 클론 완료")
 
-        create_mailmap(temp_dir, author_name, author_emails)
+        try:
+            create_mailmap(temp_dir, author_name, author_emails)
+        except Exception:
+            cleanup_directory(temp_dir)
+            raise
         logger.info(f"{log_prefix} .mailmap 생성 완료")
 
         return author_name, author_email, author_emails, temp_dir
@@ -145,13 +150,25 @@ class AnalyzerService:
 
         except Exception as e:
             logger.error(f"{log_prefix} 임베딩 오류 발생 - {str(e)}")
+            await self._send_embedding_failure(request, str(e), log_prefix)
+
+    async def _send_embedding_failure(
+        self,
+        request: Union[ReportGenerationReq, ReportGenerationSyncReq],
+        error_message: str,
+        log_prefix: str
+    ):
+        """리포트는 이미 성공으로 전송됐으므로 알림에 실패해도 기록만 한다."""
+        try:
             await callback_service.send_embedding_failure(
                 callback_url=request.embeddingCallbackUrl,
                 detail_report_id=request.detailReportId,
                 main_report_id=request.mainReportId,
-                error_message=str(e)
+                error_message=error_message
             )
             logger.info(f"{log_prefix} 임베딩 콜백 전송 완료 (FAILED)")
+        except Exception as e:
+            logger.error(f"{log_prefix} 임베딩 실패 콜백 전송 실패 - {str(e)}")
 
     def _extract_analysis_context_sync(self, dir_path: str, repo_url: str, author_name: str, author_email: str, available_techstacks: list = None, author_emails: list = None) -> dict:
         tech_stack = detect_tech_stack(dir_path)
@@ -171,6 +188,8 @@ class AnalyzerService:
             dir_path, author_name, author_email,
             author_emails=author_emails
         )
+        if not contributor_changes["files"]:
+            raise NoContributionException()
 
         user_commits = contributor_changes["stats"]["totalCommits"]
         contribution_ratio = round(
@@ -202,6 +221,8 @@ class AnalyzerService:
             "tree_structure": tree_structure,
             "valid_paths": valid_paths,
             "author_paths": author_paths,
+            "touched_paths": set(contributor_changes["files"]),
+            "own_containers": find_container_techstacks(contributor_changes["files"]),
             "lines_added": contributor_changes["stats"]["totalAdded"],
             "lines_deleted": contributor_changes["stats"]["totalDeleted"],
             "files_modified": contributor_changes["stats"]["filesModified"],
@@ -232,6 +253,8 @@ class AnalyzerService:
             tree_structure=ctx["tree_structure"],
             valid_paths=ctx["valid_paths"],
             author_paths=ctx["author_paths"],
+            touched_paths=ctx["touched_paths"],
+            own_containers=ctx["own_containers"],
             lines_added=ctx["lines_added"],
             lines_deleted=ctx["lines_deleted"],
             files_modified=ctx["files_modified"],
@@ -258,35 +281,9 @@ class AnalyzerService:
         logger.info(f"{log_prefix} 동기 분석 시작 - {request.gitUrl}")
 
         try:
-            author_name, author_email = get_github_user_from_token(request.githubToken)
-            author_emails = request.authorEmails if request.authorEmails else [author_email]
-            logger.info(f"{log_prefix} 분석 대상: {author_name} ({author_email}), 이메일 목록: {author_emails}")
-
-            # GitHub GraphQL API로 유저의 모든 author 이름/이메일 조회
-            try:
-                repo_info = parse_repo_url(request.gitUrl)
-                identities = get_user_author_identities_from_github(
-                    repo_info["owner"], repo_info["repo"], author_name, request.githubToken
-                )
-                if identities is None:
-                    raise AuthorMatchException("GitHub GraphQL API로 유저의 커밋 author 정보를 조회할 수 없습니다")
-                for email in identities["emails"]:
-                    if email not in author_emails:
-                        author_emails.append(email)
-                logger.info(f"{log_prefix} GitHub GraphQL로 이름 {len(identities['names'])}개, 이메일 {len(identities['emails'])}개 발견")
-            except Exception as e:
-                raise AuthorMatchException(f"유저 커밋 author 매칭 실패: {e}") from e
-
-            clone_start = time.time()
-            logger.info(f"{log_prefix} Git 클론 중...")
-            temp_dir = await asyncio.to_thread(
-                clone_repository, request.gitUrl, request.githubToken, settings.temp_dir
+            author_name, author_email, author_emails, temp_dir = await asyncio.to_thread(
+                self._clone_and_get_user_info, request
             )
-            clone_elapsed = time.time() - clone_start
-            logger.info(f"{log_prefix} Git 클론 완료 ({clone_elapsed:.2f}초)")
-
-            create_mailmap(temp_dir, author_name, author_emails)
-            logger.info(f"{log_prefix} .mailmap 생성 완료")
 
             analysis_start = time.time()
             logger.info(f"{log_prefix} 기여자 분석 중...")

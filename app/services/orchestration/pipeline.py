@@ -1,13 +1,15 @@
 import time
 import logging
-from typing import Dict, Any, List, Set, Optional
+from typing import Dict, Any, Collection, Iterable, List, Set, Optional
 from dataclasses import dataclass, field
 
+from app.errors.exceptions import AnalysisException
 from app.llm.base import LlmUsage
 from app.services.orchestration.agents.feature_agent import FeatureAgent
 from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.cost_guard import CostGuard
 from app.services.orchestration.report_assembler import assemble_report
+from app.services.orchestration.validators.infra_filter import drop_unsupported_infra
 from app.services.orchestration.validators.path_validator import PathValidator
 from app.services.orchestration.validators.techstack_filter import filter_techstacks
 from app.utils.work_summary import summarize_directories
@@ -76,6 +78,8 @@ class OrchestrationPipeline:
         infra_changes: str = "",
         author_work: str = "",
         is_large_scale: bool = False,
+        touched_paths: Iterable[str] = (),
+        own_containers: Collection[str] = (),
     ) -> OrchestrationResult:
         start_time = time.time()
         metrics = OrchestrationMetrics()
@@ -117,13 +121,16 @@ class OrchestrationPipeline:
         # -------------------------------------------------------------
         # Guardrail: Deterministic Path Validation
         # -------------------------------------------------------------
-        validator = PathValidator(valid_paths=valid_paths, author_paths=author_paths)
+        validator = PathValidator(valid_paths=valid_paths, author_paths=author_paths, touched_paths=touched_paths)
         validated_stage1, path_stats = validator.validate_feature_analysis(
             feature_result=stage1.data
         )
         metrics.path_stats = path_stats
         logger.info(f"[OrchestrationPipeline] 가드레일 완료: {path_stats}")
         validated_stage1["techstacks"] = filter_techstacks(validated_stage1.get("techstacks", []), available_techstacks)
+        validated_stage1 = drop_unsupported_infra(validated_stage1, infra_changes, own_containers)
+        if not FeatureAgent.has_content(validated_stage1):
+            raise AnalysisException("본인 코드에 근거한 기여 내용을 찾지 못했습니다")
         validated_stage1["migrationMeta"] = {
             **validated_stage1.get("migrationMeta", {}),
             "totalFilesModified": files_modified,

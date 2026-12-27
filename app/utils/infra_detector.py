@@ -9,7 +9,7 @@ import os
 from typing import Dict, Any, Tuple
 
 INFRA_EXACT_NAMES = {
-    "dockerfile", "docker-compose.yml", "docker-compose.yaml",
+    "dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml",
     "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
     "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json",
     "vite.config.ts", "vite.config.js", "next.config.js", "next.config.mjs", "next.config.ts",
@@ -75,7 +75,7 @@ def partition_file_changes(
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     수정된 파일 목록을 비즈니스 로직 파일과 인프라/설정 파일로 이원화 분리합니다.
-    
+
     Returns:
         (business_files, infra_files)
     """
