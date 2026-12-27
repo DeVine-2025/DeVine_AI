@@ -86,6 +86,7 @@ async def test_real_repository_produces_report_matching_existing_contract(repo, 
     assert_contract(report, REPORT_SCHEMA)
     assert report["detail"]["infraAndDevOps"]["keyFiles"] == [".github/workflows/ci.yml"]
     assert "PYTHON, DOCKER" in feature_llm.request.prompt
+    assert "=== .github/workflows/ci.yml (" in feature_llm.request.prompt
     assert "def run()" in feature_llm.request.prompt
     assert "- src: +2줄 (app.py +2)" in feature_llm.request.prompt
     assert "(다른 기여자 없음)" in feature_llm.request.prompt

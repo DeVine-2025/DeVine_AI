@@ -37,7 +37,7 @@ FEATURE_SCHEMA = {
                 "technologies": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "사용된 인프라/빌드 기술 (예: Docker, Terraform, GitHub Actions, Nginx, Vite, Webpack 등)"
+                    "description": "본인이 고친 인프라/설정 파일이 나타내는 인프라/빌드 기술"
                 },
                 "summary": {"type": "string", "description": "인프라 및 환경 설정 기여 핵심 요약 (없으면 빈 문자열)"},
                 "keyFiles": {

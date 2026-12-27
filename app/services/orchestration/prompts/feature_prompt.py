@@ -17,7 +17,7 @@ FEATURE_EXTRACTION_PROMPT = """당신은 개발자의 Git 커밋 히스토리와
 ## {author_name} 개발자의 작업량 상위 영역 (추가한 줄 수 순)
 {author_work}
 
-## 감지된 기술 스택
+## 저장소 전체에서 감지된 기술 스택 (다른 기여자의 작업 포함)
 {tech_stack}
 
 ## 선택 가능한 techstacks enum 값
@@ -50,6 +50,7 @@ FEATURE_EXTRACTION_PROMPT = """당신은 개발자의 Git 커밋 히스토리와
 2. **인프라 및 환경 설정 기여 (infraAndDevOps)**:
    - '인프라 및 빌드/배포 환경 설정 변경 내역'에 Docker, CI/CD, Terraform, Nginx, 패키지 설정(package.json 등), 빌드 스크립트 등의 기여가 있는 경우 이를 독립적으로 포착하십시오.
    - 인프라 기여가 명확한 경우 'hasInfraWork': true로 설정하고 사용 기술, 기여 요약, 핵심 파일을 작성하십시오. (해당 작업이 없으면 false)
+   - 그 내역의 '=== 파일 경로 ===' 제목이 {author_name} 개발자가 직접 고친 인프라 파일입니다. technologies는 이 파일들이 나타내는 기술을 빠짐없이 적으십시오. (예: .github/workflows 파일이 있으면 GitHub Actions, tsconfig 파일이 있으면 TypeScript) 해당 파일이 없는 기술은 저장소에서 감지되었더라도 다른 기여자의 작업이므로 제외하십시오.
 
 3. **구현 기능 (implementedFeatures) 수량 상한선 준수**:
    - 카테고리 수: **최대 3~4개**로 엄격히 제한하십시오.
