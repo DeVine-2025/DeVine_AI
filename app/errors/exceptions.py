@@ -26,9 +26,9 @@ class AnalysisException(AppException):
         super().__init__(500, "ANALYSIS_FAILED", message)
 
 
-class GeminiException(AppException):
-    def __init__(self, message: str = "Gemini API 호출 실패"):
-        super().__init__(500, "GEMINI_API_FAILED", message)
+class NoContributionException(AppException):
+    def __init__(self, message: str = "분석할 본인 커밋을 찾을 수 없습니다. 커밋에 쓴 이메일이 GitHub 계정에 등록되어 있는지 확인해 주세요"):
+        super().__init__(422, "NO_CONTRIBUTION", message)
 
 
 class CallbackException(AppException):

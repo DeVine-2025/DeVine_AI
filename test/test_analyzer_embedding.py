@@ -7,11 +7,13 @@ Analyzer 서비스 임베딩 통합 테스트
     pytest test/test_analyzer_embedding.py -v -s
 """
 
+import asyncio
 import contextlib
+import time
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from app.services.analyzer_service import analyzer_service
-from app.dtos.request_dto import ReportGenerationReq
+from app.dtos.request_dto import ReportGenerationReq, ReportGenerationSyncReq
 
 
 # Mock 데이터
@@ -60,15 +62,13 @@ def mock_services():
         mock_tech = stack.enter_context(patch(f"{prefix}.detect_tech_stack"))
         mock_files = stack.enter_context(patch(f"{prefix}.get_code_files"))
         mock_lines = stack.enter_context(patch(f"{prefix}.count_lines"))
-        mock_test_files = stack.enter_context(patch(f"{prefix}.count_test_files"))
         mock_commit_count = stack.enter_context(patch(f"{prefix}.get_commit_count"))
-        mock_commit_history = stack.enter_context(patch(f"{prefix}.get_commit_history"))
         mock_contributor = stack.enter_context(patch(f"{prefix}.analyze_contributor_changes"))
         mock_all_contributors = stack.enter_context(patch(f"{prefix}.get_all_contributors_summary"))
         mock_dev_period = stack.enter_context(patch(f"{prefix}.get_development_period"))
         mock_identities = stack.enter_context(patch(f"{prefix}.get_user_author_identities_from_github"))
         mock_parse_url = stack.enter_context(patch(f"{prefix}.parse_repo_url"))
-        mock_gemini = stack.enter_context(patch(f"{prefix}.gemini_service.analyze_code", new_callable=AsyncMock))
+        mock_pipeline = stack.enter_context(patch(f"{prefix}.create_pipeline")).return_value.execute = AsyncMock()
         mock_callback_success = stack.enter_context(patch(f"{prefix}.callback_service.send_success", new_callable=AsyncMock))
         mock_callback_failure = stack.enter_context(patch(f"{prefix}.callback_service.send_failure", new_callable=AsyncMock))
         mock_embedding = stack.enter_context(patch(f"{prefix}.embedding_service.create_embedding", new_callable=AsyncMock))
@@ -83,29 +83,62 @@ def mock_services():
         mock_tech.return_value = {"JavaScript": ["React", "Node.js"]}
         mock_files.return_value = ["file1.js", "file2.js"]
         mock_lines.return_value = 100
-        mock_test_files.return_value = 5
         mock_commit_count.return_value = 100
-        mock_commit_history.return_value = [{"hash": "abc123", "message": "test commit"}]
         mock_contributor.return_value = {
             "stats": {"totalCommits": 50, "totalAdded": 1000, "totalDeleted": 200, "filesModified": 10},
-            "files": {},
+            "files": {"file1.js": {"commits": 1, "changes": []}},
             "commitMessages": ["test commit 1", "test commit 2"]
         }
         mock_all_contributors.return_value = {}
         mock_dev_period.return_value = "2024-01-01 ~ 2024-02-09"
-        mock_gemini.return_value = MOCK_ANALYSIS_RESULT
+        mock_pipeline.return_value = MagicMock(report=MOCK_ANALYSIS_RESULT)
         mock_embedding.return_value = MOCK_EMBEDDING_VECTOR
 
         yield {
             "github": mock_gh,
             "clone": mock_clone,
             "cleanup": mock_cleanup,
-            "gemini": mock_gemini,
+            "pipeline": mock_pipeline,
             "callback_success": mock_callback_success,
             "callback_failure": mock_callback_failure,
             "embedding": mock_embedding,
             "embedding_callback": mock_embedding_callback
         }
+
+
+@pytest.mark.asyncio
+async def test_failed_embedding_callbacks_do_not_fail_the_report(mock_request, mock_services):
+    mock_services["embedding_callback"].side_effect = RuntimeError("전송 실패")
+    failure = "app.services.analyzer_service.callback_service.send_embedding_failure"
+    with patch(failure, new_callable=AsyncMock, side_effect=RuntimeError("전송 실패")) as embedding_failure:
+        await analyzer_service.analyze_and_callback(mock_request)
+    embedding_failure.assert_called_once()
+    mock_services["callback_success"].assert_called_once()
+    mock_services["callback_failure"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sync_report_does_not_block_other_requests(mock_request, mock_services):
+    def slow_lookup(token):
+        time.sleep(0.3)
+        return "test_user", "test@example.com"
+
+    mock_services["github"].side_effect = slow_lookup
+    fields = ReportGenerationSyncReq.model_fields
+    request = ReportGenerationSyncReq(**{key: value for key, value in mock_request.model_dump().items() if key in fields})
+    report = asyncio.create_task(analyzer_service.analyze_sync(request))
+    started = time.monotonic()
+    await asyncio.sleep(0.01)
+    assert time.monotonic() - started < 0.2
+    assert (await report)["status"] == "SUCCESS"
+
+
+@pytest.mark.asyncio
+async def test_clone_is_removed_when_preparation_fails(mock_request, mock_services):
+    with patch("app.services.analyzer_service.create_mailmap", side_effect=OSError("쓰기 실패")):
+        await analyzer_service.analyze_and_callback(mock_request)
+    mock_services["callback_failure"].assert_called_once()
+    mock_services["cleanup"].assert_called_once_with("/tmp/test_repo")
 
 
 class TestAnalyzerEmbedding:
@@ -123,7 +156,7 @@ class TestAnalyzerEmbedding:
         mock_services["clone"].assert_called_once()
 
         # 검증 2: AI 분석 실행
-        mock_services["gemini"].assert_called_once()
+        mock_services["pipeline"].assert_called_once()
 
         # 검증 3: 리포트 콜백 전송
         mock_services["callback_success"].assert_called_once_with(
@@ -175,7 +208,7 @@ class TestAnalyzerEmbedding:
         """메인 분석 실패 시 임베딩은 실행되지 않아야 함"""
 
         # AI 분석을 실패하도록 설정
-        mock_services["gemini"].side_effect = Exception("Gemini API 오류")
+        mock_services["pipeline"].side_effect = Exception("LLM API 오류")
 
         # 실행
         await analyzer_service.analyze_and_callback(mock_request)
@@ -185,7 +218,7 @@ class TestAnalyzerEmbedding:
             callback_url=mock_request.callbackUrl,
             detail_report_id=mock_request.detailReportId,
             main_report_id=mock_request.mainReportId,
-            error_message="Gemini API 오류"
+            error_message="LLM API 오류"
         )
 
         # 검증 2: 임베딩은 호출되지 않음

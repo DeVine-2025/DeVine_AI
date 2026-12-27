@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from app.routes import report_route, embedding_route
 from app.middlewares.error_handler import add_exception_handlers
 from app.configs.logging import setup_logging
+from app.services.orchestration.factory import create_pipeline
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -12,6 +13,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("🚀 서버 시작 중...")
+    create_pipeline()
     yield
     logger.info("🛑 서버 종료 중...")
 

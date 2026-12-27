@@ -1,5 +1,7 @@
 import os
-from typing import Dict, Any, List
+from typing import Dict, Any
+
+from app.utils.file_reader import LOCK_FILES, get_git_tracked_files
 
 SKIP_DIRS = [
     "node_modules", "vendor", "dist", "build", ".git", "__pycache__",
@@ -38,11 +40,18 @@ def build_directory_tree(dir_path: str, base_path: str, depth: int = 0, max_dept
             "dockerfile", "docker-compose.yml", "readme.md"
         ]
 
+        ignored_extensions = {
+            ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp",
+            ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".pdf", ".lock"
+        }
+
         for entry in files:
             if entry.startswith(".") and entry != ".env.example":
                 continue
 
             ext = os.path.splitext(entry)[1].lower()
+            if ext in ignored_extensions:
+                continue
 
             if depth <= 1 or entry.lower() in important_files or ext in code_extensions:
                 tree["children"].append({
@@ -78,8 +87,8 @@ def tree_to_text(tree: Dict[str, Any], prefix: str = "", is_last: bool = True) -
     return result
 
 
-def build_project_tree(dir_path: str) -> str:
-    tree = build_directory_tree(dir_path, dir_path, 0, 4)
+def build_project_tree(dir_path: str, max_depth: int = 15) -> str:
+    tree = build_directory_tree(dir_path, dir_path, 0, max_depth)
 
     result = f"{tree['name']}/\n"
 
@@ -91,3 +100,12 @@ def build_project_tree(dir_path: str) -> str:
             result += tree_to_text(child, "", is_last)
 
     return result
+
+
+def get_all_relative_file_paths(dir_path: str) -> set[str]:
+    """git이 추적하는 파일의 상대 경로 집합 (경로 검증용). 이미지, 폰트, 락파일은 뺀다."""
+    ignored = {".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".lock"}
+    return {
+        path for path in get_git_tracked_files(dir_path)
+        if os.path.splitext(path)[1].lower() not in ignored and os.path.basename(path) not in LOCK_FILES
+    }

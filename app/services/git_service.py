@@ -1,14 +1,21 @@
+import logging
 import os
 import re
 import stat
 import shutil
 import subprocess
+import tempfile
 import requests
 import uuid
-from typing import Dict, List, Optional, Set, Tuple
-from collections import Counter
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from datetime import datetime
 from app.errors.exceptions import GitCloneException, GitAuthException, RepoNotFoundException
+from app.utils.code_outliner import compress_diff_block
+from app.utils.file_reader import LOCK_FILES
+from app.utils.rename_history import RenameHistory
+from app.utils.secret_filter import is_secret_file, mask_secrets
+
+logger = logging.getLogger(__name__)
 
 
 def mask_token_in_message(message: str, token: str = None) -> str:
@@ -297,131 +304,157 @@ def get_commit_count(dir_path: str) -> int:
         return 0
 
 
+def _author_matcher(name: Optional[str], emails: Iterable[Optional[str]]) -> Callable[[str, str], bool]:
+    """커밋의 (이름, 이메일)이 본인 것인지 판별하는 함수. 부분 일치는 다른 사람일 수 있어 받지 않는다.
+
+    이메일이 있으면 이메일과 GitHub noreply 주소의 아이디로만 비교하고, 하나도 없을 때만 이름으로 비교한다.
+    """
+    own_emails = {email.lower() for email in emails if email}
+    own_logins = {name.lower()} if name else set()
+    own_logins |= {login for login in map(_noreply_login, own_emails) if login}
+
+    def is_author(commit_name: str, commit_email: str) -> bool:
+        email = commit_email.lower()
+        if email in own_emails or _noreply_login(email) in own_logins:
+            return True
+        return not own_emails and commit_name.lower() in own_logins
+
+    return is_author
+
+
+def _noreply_login(email: str) -> Optional[str]:
+    """'123+login@users.noreply.github.com'에서 login을 꺼낸다."""
+    local, _, domain = email.partition("@")
+    return local.rpartition("+")[2] if domain == "users.noreply.github.com" else None
+
+
 def get_commit_history(dir_path: str, author_name: str = None, author_email: str = None, author_emails: List[str] = None) -> list:
-    all_commits = {}
-
-    search_terms = []
-    if author_emails:
-        for email in author_emails:
-            search_terms.append(email)
-            if "noreply.github.com" in email:
-                parts = email.split("+")
-                if len(parts) > 1:
-                    username_part = parts[1].split("@")[0]
-                    search_terms.append(username_part)
-    elif author_email:
-        search_terms.append(author_email)
-        if "noreply.github.com" in author_email:
-            parts = author_email.split("+")
-            if len(parts) > 1:
-                username_part = parts[1].split("@")[0]
-                search_terms.append(username_part)
-    if author_name:
-        search_terms.append(author_name)
-
-    if not search_terms:
-        return []
-
-    for search_term in search_terms:
-        try:
-            cmd = [
-                "git", "log",
-                "--format=%H|%an|%ae|%aI|%s",
-                "--no-merges",
-                "--author", search_term
-            ]
-
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                cwd=dir_path
-            )
-
-            if result.returncode != 0:
-                continue
-
-            for line in result.stdout.strip().split("\n"):
-                if not line:
-                    continue
-                parts = line.split("|", 4)
-                if len(parts) >= 5:
-                    commit_hash = parts[0]
-                    if commit_hash not in all_commits:
-                        all_commits[commit_hash] = {
-                            "hash": commit_hash,
-                            "author": parts[1],
-                            "email": parts[2],
-                            "date": parts[3],
-                            "message": parts[4]
-                        }
-        except Exception:
-            continue
-
-    sorted_commits = sorted(all_commits.values(), key=lambda x: x["date"], reverse=True)
-    return sorted_commits
+    is_author = _author_matcher(author_name, author_emails or [author_email])
+    result = subprocess.run(
+        ["git", "log", "--no-merges", "--format=%H%x01%an%x01%ae%x01%aI%x01%s"],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        cwd=dir_path
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"커밋 목록을 읽지 못했습니다 (git 종료 코드 {result.returncode})")
+    commits = [
+        dict(zip(("hash", "author", "email", "date", "message"), line.split("\x01", 4)))
+        for line in result.stdout.split("\n") if line
+    ]
+    mine = [
+        {**commit, "message": mask_secrets(commit["message"])}
+        for commit in commits if is_author(commit["author"], commit["email"])
+    ]
+    return sorted(mine, key=lambda commit: commit["date"], reverse=True)
 
 
-def get_commit_diff(dir_path: str, commit_hash: str) -> dict:
-    try:
-        diff_result = subprocess.run(
-            ["git", "show", "--format=", "--unified=3", commit_hash],
-            capture_output=True,
+IGNORED_DIFF_EXTENSIONS = {
+    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".bmp",
+    ".woff", ".woff2", ".ttf", ".eot", ".otf",
+    ".lock", ".map", ".min.js", ".min.css"
+}
+
+
+MAX_STORED_DIFF_CHARS = 60_000
+
+
+def _is_ignored_diff(path: str) -> bool:
+    return (
+        path.lower().endswith(tuple(IGNORED_DIFF_EXTENSIONS))
+        or os.path.basename(path) in LOCK_FILES
+        or is_secret_file(path)
+    )
+
+
+def _new_path(diff_header: str) -> Optional[str]:
+    """'diff --git a/경로 b/경로'에서 바뀐 뒤 경로를 꺼낸다."""
+    paths = diff_header.removeprefix("diff --git ")
+    middle = len(paths) // 2
+    old, new = paths[:middle], paths[middle + 1:]
+    if old[2:] == new[2:]:
+        return new[2:]
+    return paths.rpartition(" b/")[2] if " b/" in paths else None
+
+
+def iter_commit_diffs(dir_path: str, commit_hashes: List[str]) -> Iterator[Tuple[str, List[dict]]]:
+    """커밋별 (해시, 파일 변경 목록)을 받은 순서대로 돌려준다. git은 한 번만 실행하고 출력을 흘려 읽는다."""
+    if not commit_hashes:
+        return
+    with tempfile.TemporaryFile("w+", encoding="ascii") as hashes:
+        hashes.write("\n".join(commit_hashes) + "\n")
+        hashes.seek(0)
+        process = subprocess.Popen(
+            ["git", "-c", "core.quotepath=off", "show", "-M", "--no-walk=unsorted",
+             "--format=%x01%H", "--unified=3", "--stdin"],
+            stdin=hashes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding='utf-8',
             errors='replace',
             cwd=dir_path
         )
+    with process:
+        commit_hash = None
+        files: List[dict] = []
+        current = None
+        in_hunk = False
+        for line in process.stdout:
+            line = line.rstrip("\n")
+            if line.startswith("\x01"):
+                if commit_hash:
+                    yield commit_hash, files
+                commit_hash, files, current, in_hunk = line[1:], [], None, False
+            elif line.startswith("diff --git"):
+                path = _new_path(line)
+                current, in_hunk = None, False
+                if path and not _is_ignored_diff(path):
+                    current = {"path": path, "added": [], "deleted": [], "created": False, "removed": False, "renamed": False}
+                    files.append(current)
+            elif current is None:
+                continue
+            elif line.startswith("@@"):
+                in_hunk = True
+            elif in_hunk:
+                # 본문에서는 첫 글자만 추가, 삭제 표시다 (예: '+++count;'는 '++count;'를 추가한 줄)
+                if line.startswith("+"):
+                    current["added"].append(line[1:])
+                elif line.startswith("-"):
+                    current["deleted"].append(line[1:])
+            elif line.startswith("new file mode "):
+                current["created"] = True
+            elif line.startswith("deleted file mode "):
+                current["removed"] = True
+            elif line.startswith("rename from "):
+                current["renamed"] = True
+        if commit_hash:
+            yield commit_hash, files
+    if process.returncode != 0:
+        raise RuntimeError(f"커밋 변경 내역을 읽지 못했습니다 (git 종료 코드 {process.returncode})")
 
-        files = []
-        current_file = None
-        added_lines = []
-        deleted_lines = []
 
-        for line in diff_result.stdout.split("\n"):
-            if line.startswith("diff --git"):
-                if current_file:
-                    files.append({
-                        "path": current_file,
-                        "added": added_lines,
-                        "deleted": deleted_lines
-                    })
-                parts = line.split(" b/")
-                current_file = parts[-1] if len(parts) > 1 else None
-                added_lines = []
-                deleted_lines = []
-            elif line.startswith("+") and not line.startswith("+++"):
-                added_lines.append(line[1:])
-            elif line.startswith("-") and not line.startswith("---"):
-                deleted_lines.append(line[1:])
+def _changes_existing_file(file: dict) -> bool:
+    return file["renamed"] or (not file["created"] and bool(file["added"] or file["deleted"]))
 
-        if current_file:
-            files.append({
-                "path": current_file,
-                "added": added_lines,
-                "deleted": deleted_lines
-            })
 
-        total_added = sum(len(f["added"]) for f in files)
-        total_deleted = sum(len(f["deleted"]) for f in files)
-
-        return {
-            "files": files,
-            "stats": {"added": total_added, "deleted": total_deleted}
-        }
-    except Exception:
-        return {"files": [], "stats": {"added": 0, "deleted": 0}}
+def _stored_lines(path: str, lines: List[str]) -> List[str]:
+    """비밀값을 가린 뒤, 메모리를 아끼려고 아주 긴 변경은 선언부 위주로 줄여 둔다."""
+    if not lines:
+        return []
+    text = mask_secrets("\n".join(lines))
+    if len(text) < MAX_STORED_DIFF_CHARS:
+        return text.split("\n")
+    return compress_diff_block(path, text, MAX_STORED_DIFF_CHARS).splitlines()
 
 
 def analyze_contributor_changes(
     dir_path: str,
     author_name: str,
     author_email: str = None,
-    author_emails: List[str] = None,
-    max_added_lines: int = 999,
-    max_deleted_lines: int = 999
+    author_emails: List[str] = None
 ) -> dict:
     commits = get_commit_history(dir_path, author_name, author_email, author_emails)
 
@@ -429,15 +462,18 @@ def analyze_contributor_changes(
     commit_messages = []
     total_added = 0
     total_deleted = 0
+    max_restructured = 0
 
-    for commit in commits:
+    commits_by_hash = {commit["hash"]: commit for commit in commits}
+    for commit_hash, files in iter_commit_diffs(dir_path, list(commits_by_hash)):
+        commit = commits_by_hash[commit_hash]
         commit_messages.append(commit["message"])
-        diff = get_commit_diff(dir_path, commit["hash"])
 
-        total_added += diff["stats"]["added"]
-        total_deleted += diff["stats"]["deleted"]
+        total_added += sum(len(file["added"]) for file in files)
+        total_deleted += sum(len(file["deleted"]) for file in files)
+        max_restructured = max(max_restructured, sum(map(_changes_existing_file, files)))
 
-        for file in diff["files"]:
+        for file in files:
             path = file["path"]
             if path not in file_changes:
                 file_changes[path] = {
@@ -451,10 +487,13 @@ def analyze_contributor_changes(
             file_changes[path]["totalAdded"] += len(file["added"])
             file_changes[path]["totalDeleted"] += len(file["deleted"])
             file_changes[path]["changes"].append({
+                "commit": commit_hash,
                 "date": commit["date"][:10],
                 "message": commit["message"],
-                "added": file["added"][:max_added_lines],
-                "deleted": file["deleted"][:max_deleted_lines]
+                "removed": file["removed"],
+                "addedCount": len(file["added"]),
+                "added": _stored_lines(path, file["added"]),
+                "deleted": _stored_lines(path, file["deleted"])
             })
 
     return {
@@ -464,7 +503,8 @@ def analyze_contributor_changes(
             "totalCommits": len(commits),
             "totalAdded": total_added,
             "totalDeleted": total_deleted,
-            "filesModified": len(file_changes)
+            "filesModified": len(file_changes),
+            "maxRestructuredFiles": max_restructured
         },
         "commitMessages": commit_messages
     }
@@ -528,9 +568,10 @@ def get_development_period(dir_path: str) -> str:
 
 
 def get_all_contributors_summary(dir_path: str, exclude_author: str = None, exclude_emails: List[str] = None) -> dict:
+    """본인을 뺀 기여자별 커밋 수, 파일별 추가 줄 수, 커밋 제목(최신순)"""
     try:
         result = subprocess.run(
-            ["git", "shortlog", "-sne", "--no-merges", "--use-mailmap"],
+            ["git", "-c", "core.quotepath=off", "log", "--no-merges", "--numstat", "--format=%x01%aN%x02%aE%x02%s"],
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -541,28 +582,74 @@ def get_all_contributors_summary(dir_path: str, exclude_author: str = None, excl
         if result.returncode != 0:
             return {}
 
-        exclude_emails_lower = [e.lower() for e in exclude_emails] if exclude_emails else []
+        is_excluded = _author_matcher(exclude_author, exclude_emails or [])
 
         contributors = {}
-        for line in result.stdout.strip().split("\n"):
-            if not line:
+        for block in result.stdout.split("\x01")[1:]:
+            header, _, numstat = block.partition("\n")
+            name, email, subject = header.split("\x02", 2)
+            if is_excluded(name, email):
                 continue
-            parts = line.strip().split("\t")
-            if len(parts) >= 2:
-                count = int(parts[0].strip())
-                author_info = parts[1]
-                author_name = author_info.split("<")[0].strip()
 
-                email_match = re.search(r'<(.+?)>', author_info)
-                author_email_parsed = email_match.group(1) if email_match else ""
-
-                if exclude_author and author_name.lower() == exclude_author.lower():
+            contributor = contributors.setdefault(name, {"commits": 0, "files": {}, "subjects": []})
+            contributor["commits"] += 1
+            contributor["subjects"].append(mask_secrets(subject))
+            for line in numstat.splitlines():
+                columns = line.split("\t", 2)
+                if len(columns) != 3:
                     continue
-                if exclude_emails_lower and author_email_parsed.lower() in exclude_emails_lower:
+                added, _, path = columns
+                if not added.isdigit() or _is_ignored_diff(path):
                     continue
-
-                contributors[author_name] = {"commits": count}
+                path = _renamed_to(path)
+                contributor["files"][path] = contributor["files"].get(path, 0) + int(added)
 
         return contributors
     except Exception:
         return {}
+
+
+def get_rename_history(dir_path: str) -> RenameHistory:
+    """모든 기여자가 파일을 옮기거나 지운 기록을 읽는다."""
+    def log(*options: str) -> str:
+        return subprocess.run(
+            ["git", "log", *options],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            cwd=dir_path,
+            check=True
+        ).stdout
+
+    history = RenameHistory()
+    try:
+        history.positions = {commit: index for index, commit in enumerate(log("--format=%H").split())}
+        created: Dict[str, str] = {}
+        # 최신 커밋부터 읽으므로 삭제를 만났을 때 created에는 그 뒤에 만든 파일이 들어 있다
+        for block in log("-M", "--diff-filter=ADR", "--raw", "--no-abbrev", "-z", "--format=%x01%H").split("\x01")[1:]:
+            commit_hash, _, changes = block.partition("\0")
+            position = history.positions[commit_hash]
+            fields = iter(changes.lstrip("\n").split("\0"))
+            for header in filter(None, fields):
+                _, _, old_blob, new_blob, status = header.split(" ")
+                path = next(fields)
+                if status == "D":
+                    replacement = created.get(path)
+                    if replacement != old_blob:
+                        history.deletions.setdefault(path, []).append((position, replacement is not None))
+                    continue
+                if status.startswith("R"):
+                    old_path, path = path, next(fields)
+                    history.renames.setdefault(old_path, []).append((position, path))
+                created[path] = new_blob
+    except Exception as e:
+        logger.warning(f"파일 이동 기록을 읽지 못해 현재 경로만 집계합니다: {e}")
+        return RenameHistory()
+    return history
+
+
+def _renamed_to(path: str) -> str:
+    """numstat의 'src/{a => b}/c.ts', 'a.ts => b.ts' 표기를 바뀐 뒤 경로로 바꾼다."""
+    path = re.sub(r"\{.*? => (.*?)\}", r"\1", path)
+    return path.split(" => ")[-1].replace("//", "/")
