@@ -9,6 +9,7 @@ from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.cost_guard import CostGuard
 from app.services.orchestration.report_assembler import assemble_report
 from app.services.orchestration.validators.path_validator import PathValidator
+from app.services.orchestration.validators.techstack_filter import filter_techstacks
 from app.utils.work_summary import summarize_directories
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,7 @@ class OrchestrationPipeline:
         )
         metrics.path_stats = path_stats
         logger.info(f"[OrchestrationPipeline] 가드레일 완료: {path_stats}")
+        validated_stage1["techstacks"] = filter_techstacks(validated_stage1.get("techstacks", []), available_techstacks)
         validated_stage1["migrationMeta"] = {
             **validated_stage1.get("migrationMeta", {}),
             "totalFilesModified": files_modified,

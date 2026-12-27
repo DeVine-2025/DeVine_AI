@@ -11,6 +11,7 @@ from app.services.orchestration.cost_guard import CostGuard
 from app.services.orchestration.schemas.feature_schema import FEATURE_SCHEMA
 from app.services.orchestration.schemas.insight_schema import INSIGHT_SCHEMA
 from app.services.orchestration.validators.path_validator import PathValidator
+from app.services.orchestration.validators.techstack_filter import filter_techstacks
 from app.utils.code_outliner import compress_diff_block
 from app.utils.diff_budgeter import budget_file_changes_v3
 from app.utils.infra_detector import is_infra_file
@@ -309,6 +310,15 @@ async def test_second_stage_gets_evidence_and_code_computed_scale(large, label):
     assert "대규모 리팩토링" not in prompt and "large-scale" not in prompt
     meta = result.report["detail"]["migrationMeta"]
     assert (meta["totalFilesModified"], meta["isLargeScale"]) == (77, large)
+
+
+@pytest.mark.parametrize("names, available, expected", [
+    (["FRONTEND", "REACT", "ZUSTAND", "INFRA", "REACT"], ["FRONTEND", "INFRA", "REACT", "NEXTJS"], ["REACT"]),
+    (["BACKEND", "JAVA"], None, ["JAVA"]),
+    ([], ["JAVA"], []),
+])
+def test_techstacks_keep_only_selectable_technologies(names, available, expected):
+    assert filter_techstacks(names, available) == expected
 
 
 def test_busy_author_keeps_late_methods_of_a_big_commit(git_repo):

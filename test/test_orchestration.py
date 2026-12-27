@@ -28,7 +28,7 @@ def sample(schema, name=""):
         return 1
     if kind == "boolean":
         return True
-    return {"codeLocation": "src/app.py", "keyFiles": ".github/workflows/ci.yml"}.get(name, f"{name} 값")
+    return {"techstacks": "PYTHON", "codeLocation": "src/app.py", "keyFiles": ".github/workflows/ci.yml"}.get(name, f"{name} 값")
 
 
 def assert_contract(value, schema, path="report"):
