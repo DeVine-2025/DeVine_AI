@@ -2,6 +2,7 @@ import subprocess
 
 import pytest
 
+from app.services.analyzer_service import analyzer_service
 from app.services.git_service import analyze_contributor_changes, get_rename_history
 from app.services.orchestration.agents.insight_agent import InsightAgent
 from app.services.orchestration.pipeline import OrchestrationPipeline
@@ -210,3 +211,14 @@ async def test_second_stage_gets_evidence_and_code_computed_scale():
     assert "총 수정 파일: 77개" in prompt
     meta = result.report["detail"]["migrationMeta"]
     assert (meta["totalFilesModified"], meta["isLargeScale"]) == (77, False)
+
+
+def test_busy_author_keeps_late_methods_of_a_big_commit(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 화면 추가", {f"src/page{i}.py": f"a = {i}\n" for i in range(110)})
+    commit("feat: 서비스 추가", {
+        "src/service.py": "".join(f"def job_{i}():\n" + "    total = total + 1\n" * 9 for i in range(30)),
+    })
+    context = analyzer_service._extract_analysis_context_sync(
+        str(path), "https://github.com/test/repo", "tester", "tester@example.com")
+    assert "def job_29():" in context["file_changes"]

@@ -1,18 +1,15 @@
 import os
 import json
-import subprocess
 import asyncio
 import logging
 import time
 from typing import Union
-from dataclasses import dataclass
 from app.dtos.request_dto import ReportGenerationReq, ReportGenerationSyncReq
 from app.services.git_service import (
     clone_repository,
     cleanup_directory,
     create_mailmap,
     get_commit_count,
-    get_commit_history,
     analyze_contributor_changes,
     get_all_contributors_summary,
     get_rename_history,
@@ -35,42 +32,6 @@ from app.utils.diff_budgeter import budget_commit_messages, budget_file_changes_
 from app.utils.metadata_extractor import extract_change_metadata
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class AnalysisLimits:
-    max_commit_messages: int
-    max_added_lines: int
-    max_deleted_lines: int
-
-
-def calculate_dynamic_limits(user_commits: int, files_modified: int) -> AnalysisLimits:
-    if user_commits < 50 and files_modified < 30:
-        return AnalysisLimits(
-            max_commit_messages=999,
-            max_added_lines=999,
-            max_deleted_lines=999
-        )
-
-    if user_commits < 200 and files_modified < 100:
-        return AnalysisLimits(
-            max_commit_messages=100,
-            max_added_lines=100,
-            max_deleted_lines=50
-        )
-
-    if user_commits < 500:
-        return AnalysisLimits(
-            max_commit_messages=80,
-            max_added_lines=50,
-            max_deleted_lines=30
-        )
-
-    return AnalysisLimits(
-        max_commit_messages=50,
-        max_added_lines=30,
-        max_deleted_lines=20
-    )
 
 
 class AnalyzerService:
@@ -206,20 +167,9 @@ class AnalyzerService:
 
         total_commits = get_commit_count(dir_path)
 
-        preliminary_commits = get_commit_history(dir_path, author_name, author_email, author_emails)
-        preliminary_files_count = len(set(
-            f["path"] for c in preliminary_commits[:50]
-            for f in self._get_commit_files_quick(dir_path, c["hash"])
-        )) if preliminary_commits else 0
-
-        limits = calculate_dynamic_limits(len(preliminary_commits), preliminary_files_count)
-        logger.info(f"동적 제한값: 커밋 {len(preliminary_commits)}개, 파일 약 {preliminary_files_count}개")
-
         contributor_changes = analyze_contributor_changes(
             dir_path, author_name, author_email,
-            author_emails=author_emails,
-            max_added_lines=limits.max_added_lines,
-            max_deleted_lines=limits.max_deleted_lines
+            author_emails=author_emails
         )
 
         user_commits = contributor_changes["stats"]["totalCommits"]
@@ -227,9 +177,7 @@ class AnalyzerService:
             (user_commits / total_commits * 100) if total_commits > 0 else 0, 1
         )
 
-        commit_messages = budget_commit_messages(
-            contributor_changes["commitMessages"][:limits.max_commit_messages]
-        )
+        commit_messages = budget_commit_messages(contributor_changes["commitMessages"])
 
         change_meta = extract_change_metadata(contributor_changes["files"], contributor_changes["stats"])
         business_diff, infra_diff, _ = budget_file_changes_v3(contributor_changes["files"])
@@ -379,22 +327,5 @@ class AnalyzerService:
             if temp_dir:
                 cleanup_directory(temp_dir)
                 logger.info(f"{log_prefix} 임시 디렉토리 정리 완료")
-
-    def _get_commit_files_quick(self, dir_path: str, commit_hash: str) -> list:
-        try:
-            result = subprocess.run(
-                ["git", "show", "--name-only", "--format=", commit_hash],
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                cwd=dir_path
-            )
-            if result.returncode == 0:
-                return [{"path": f} for f in result.stdout.strip().split("\n") if f]
-            return []
-        except Exception:
-            return []
-
 
 analyzer_service = AnalyzerService()
