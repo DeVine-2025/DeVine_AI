@@ -6,6 +6,7 @@ from typing import Callable, Optional, Sequence
 from app.llm.base import LlmClient, LlmRequest, LlmResult
 from app.llm.errors import LlmError, LlmOutputError, LlmTimeoutError
 from app.llm.json_parser import parse_json_object
+from app.llm.schema_check import find_schema_error
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +81,11 @@ class LlmRunner:
             raise LlmTimeoutError(f"{client.model} 호출 시간 초과 ({timeout:.0f}초)") from e
 
         data = parse_json_object(completion.text)
-        missing = [key for key in request.schema.get("required", []) if key not in data]
-        if missing:
-            raise LlmOutputError(f"{client.model} 응답에 필수 항목이 없습니다: {', '.join(missing)}")
+        schema_error = find_schema_error(data, request.schema)
+        if schema_error:
+            raise LlmOutputError(f"{client.model} 응답 형식이 잘못됐습니다: {schema_error}")
+        if request.has_content and not request.has_content(data):
+            raise LlmOutputError(f"{client.model} 응답의 핵심 내용이 비어 있습니다")
         if completion.model != client.model:
             logger.warning(f"[{request.name}] 요청 모델 {client.model}, 실제 응답 모델 {completion.model}")
         return LlmResult(data=data, usage=completion.usage, model=completion.model)

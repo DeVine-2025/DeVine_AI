@@ -1,15 +1,18 @@
 from dataclasses import dataclass
-from typing import Any, Dict, Protocol
+from typing import Any, Callable, Dict, Optional, Protocol
 
 
 @dataclass(frozen=True)
 class LlmRequest:
+    """has_content가 False를 돌려주는 응답은 내용이 없는 것으로 보고 실패로 처리한다."""
+
     name: str
     system: str
     prompt: str
     schema: Dict[str, Any]
     attempt_timeout: float
     total_timeout: float
+    has_content: Optional[Callable[[Dict[str, Any]], bool]] = None
 
 
 @dataclass(frozen=True)

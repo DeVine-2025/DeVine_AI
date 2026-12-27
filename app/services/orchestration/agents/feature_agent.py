@@ -1,6 +1,8 @@
 import logging
+from typing import Any, Dict
 
 from app.llm.base import JsonGenerator, LlmRequest, LlmResult
+from app.llm.schema_check import has_text
 from app.services.orchestration.prompts.feature_prompt import get_feature_analysis_prompt
 from app.services.orchestration.schemas.feature_schema import FEATURE_SCHEMA
 
@@ -25,6 +27,14 @@ class FeatureAgent:
 
     def __init__(self, llm: JsonGenerator):
         self._llm = llm
+
+    @staticmethod
+    def has_content(data: Dict[str, Any]) -> bool:
+        infra = data["infraAndDevOps"]
+        return (
+            has_text([data["implementedFeatures"], data["keyImplementations"], data["codeInsights"]])
+            or (infra["hasInfraWork"] and has_text(infra))
+        )
 
     async def analyze(
         self,
@@ -77,6 +87,7 @@ class FeatureAgent:
             schema=FEATURE_SCHEMA,
             attempt_timeout=self.ATTEMPT_TIMEOUT_SECONDS,
             total_timeout=self.TOTAL_TIMEOUT_SECONDS,
+            has_content=self.has_content,
         ))
         logger.info(
             f"[FeatureAgent] Stage 1 완료 ({result.model}) - 입력: {result.usage.input_tokens}, "

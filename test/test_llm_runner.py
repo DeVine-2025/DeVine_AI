@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -14,6 +15,11 @@ from app.llm.errors import (
 )
 from app.llm.json_parser import parse_json_object
 from app.llm.runner import LlmRunner
+from app.llm.schema_check import find_schema_error
+from app.services.orchestration.agents.feature_agent import FeatureAgent
+from app.services.orchestration.agents.insight_agent import InsightAgent
+from app.services.orchestration.schemas.feature_schema import FEATURE_SCHEMA
+from app.services.orchestration.schemas.insight_schema import INSIGHT_SCHEMA
 
 SCHEMA = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}
 
@@ -133,3 +139,81 @@ def test_json_parser_repairs_wrapped_json_and_rejects_text():
     assert parse_json_object('```json\n{"a": "1",}\n```') == {"a": "1"}
     with pytest.raises(LlmOutputError):
         parse_json_object("분석할 수 없습니다")
+
+
+def sample(schema):
+    if schema["type"] == "object":
+        return {key: sample(value) for key, value in schema["properties"].items()}
+    if schema["type"] == "array":
+        return [sample(schema["items"])]
+    return {"string": "값", "number": 1, "boolean": True}[schema["type"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("schema", [FEATURE_SCHEMA, INSIGHT_SCHEMA])
+async def test_malformed_answer_is_switched_to_next_model(schema):
+    bad = FakeClient("p", json.dumps({key: None for key in schema["required"]}))
+    good = FakeClient("f", json.dumps(sample(schema)))
+    req = LlmRequest("test", "system", "prompt", schema, 5, 10)
+    result = await runner(bad, good).generate_json(req)
+    assert (result.model, result.data) == ("f", sample(schema))
+    with pytest.raises(LlmOutputError):
+        await runner(bad, bad).generate_json(req)
+
+
+@pytest.mark.parametrize("value, path", [
+    ({"items": [{"n": 1}]}, None),
+    ({"items": []}, None),
+    ({"items": [{"n": 1.5, "extra": None}]}, None),
+    ([], "응답"),
+    ({}, "items"),
+    ({"items": "a"}, "items"),
+    ({"items": [{"n": 1}, {}]}, "items[1].n"),
+    ({"items": [{"n": True}]}, "items[0].n"),
+    ({"items": [{"n": "1"}]}, "items[0].n"),
+])
+def test_schema_error_points_to_the_broken_field(value, path):
+    schema = {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {
+        "type": "object", "required": ["n"], "properties": {"n": {"type": "number"}}}}}}
+    error = find_schema_error(value, schema)
+    assert error is None if path is None else error.startswith(f"{path} ")
+
+
+def empty(schema):
+    if schema["type"] == "object":
+        return {key: empty(value) for key, value in schema["properties"].items()}
+    return {"array": [], "string": " ", "number": 0, "boolean": False}[schema["type"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("schema, has_content, key", [
+    (FEATURE_SCHEMA, FeatureAgent.has_content, "implementedFeatures"),
+    (FEATURE_SCHEMA, FeatureAgent.has_content, "infraAndDevOps"),
+    (INSIGHT_SCHEMA, InsightAgent.has_content, "overview"),
+])
+async def test_blank_answer_is_switched_to_next_model(schema, has_content, key):
+    blank = FakeClient("p", json.dumps(empty(schema)))
+    req = LlmRequest("test", "system", "prompt", schema, 5, 10, has_content=has_content)
+    result = await runner(blank, FakeClient("f", json.dumps(sample(schema)))).generate_json(req)
+    assert result.model == "f"
+    with pytest.raises(LlmOutputError):
+        await runner(blank, blank).generate_json(req)
+
+    partly_blank = {**empty(schema), key: sample(schema)[key]}
+    result = await runner(FakeClient("p", json.dumps(partly_blank))).generate_json(req)
+    assert result.data == partly_blank
+
+
+@pytest.mark.parametrize("infra, expected", [
+    ({"hasInfraWork": False, "technologies": [], "summary": "No infrastructure changes", "keyFiles": []}, False),
+    ({"hasInfraWork": True, "technologies": [], "summary": " ", "keyFiles": []}, False),
+    ({"hasInfraWork": True, "technologies": ["Docker"], "summary": "", "keyFiles": []}, True),
+])
+def test_infra_counts_as_content_only_when_there_is_work(infra, expected):
+    assert FeatureAgent.has_content({**empty(FEATURE_SCHEMA), "infraAndDevOps": infra}) is expected
+
+
+def test_insight_without_summary_is_not_content():
+    data = {**empty(INSIGHT_SCHEMA), "projectOverview": sample(INSIGHT_SCHEMA)["projectOverview"]}
+    assert not InsightAgent.has_content(data)
+    assert InsightAgent.has_content(sample(INSIGHT_SCHEMA))

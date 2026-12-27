@@ -1,6 +1,8 @@
 import logging
+from typing import Any, Dict
 
 from app.llm.base import JsonGenerator, LlmRequest, LlmResult
+from app.llm.schema_check import has_text
 from app.services.orchestration.prompts.insight_prompt import get_insight_analysis_prompt
 from app.services.orchestration.schemas.insight_schema import INSIGHT_SCHEMA
 
@@ -25,6 +27,11 @@ class InsightAgent:
 
     def __init__(self, llm: JsonGenerator):
         self._llm = llm
+
+    @staticmethod
+    def has_content(data: Dict[str, Any]) -> bool:
+        """요약은 리포트 첫 화면과 임베딩에 쓰여서 반드시 있어야 한다."""
+        return has_text(data["overview"]["summary"])
 
     async def analyze(
         self,
@@ -114,6 +121,7 @@ class InsightAgent:
             schema=INSIGHT_SCHEMA,
             attempt_timeout=self.ATTEMPT_TIMEOUT_SECONDS,
             total_timeout=self.TOTAL_TIMEOUT_SECONDS,
+            has_content=self.has_content,
         ))
         logger.info(
             f"[InsightAgent] Stage 2 완료 ({result.model}) - 입력: {result.usage.input_tokens}, "
