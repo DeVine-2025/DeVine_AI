@@ -217,3 +217,19 @@ def test_insight_without_summary_is_not_content():
     data = {**empty(INSIGHT_SCHEMA), "projectOverview": sample(INSIGHT_SCHEMA)["projectOverview"]}
     assert not InsightAgent.has_content(data)
     assert InsightAgent.has_content(sample(INSIGHT_SCHEMA))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret", ['password="MARKERx9x9x9"', 'password="MARKERabcdef', "token=MARKERx9x9x9"])
+async def test_every_model_receives_masked_prompt(secret):
+    prompts = []
+
+    class RecordingClient(FakeClient):
+        async def complete(self, request):
+            prompts.append(request.prompt)
+            return await super().complete(request)
+
+    req = LlmRequest("test", "system", f"앞 내용\n{secret}\n뒤 내용", SCHEMA, 5, 10)
+    await runner(RecordingClient("p", "{}"), RecordingClient("f", '{"a": "b"}')).generate_json(req)
+    assert len(prompts) > 1
+    assert all("MARKER" not in prompt and prompt.endswith("\n뒤 내용") for prompt in prompts)

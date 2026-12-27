@@ -13,6 +13,7 @@ from app.errors.exceptions import GitCloneException, GitAuthException, RepoNotFo
 from app.utils.code_outliner import compress_diff_block
 from app.utils.file_reader import LOCK_FILES
 from app.utils.rename_history import RenameHistory
+from app.utils.secret_filter import is_secret_file, mask_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +344,10 @@ def get_commit_history(dir_path: str, author_name: str = None, author_email: str
         dict(zip(("hash", "author", "email", "date", "message"), line.split("\x01", 4)))
         for line in result.stdout.split("\n") if line
     ]
-    mine = [commit for commit in commits if is_author(commit["author"], commit["email"])]
+    mine = [
+        {**commit, "message": mask_secrets(commit["message"])}
+        for commit in commits if is_author(commit["author"], commit["email"])
+    ]
     return sorted(mine, key=lambda commit: commit["date"], reverse=True)
 
 
@@ -358,7 +362,11 @@ MAX_STORED_DIFF_CHARS = 60_000
 
 
 def _is_ignored_diff(path: str) -> bool:
-    return path.lower().endswith(tuple(IGNORED_DIFF_EXTENSIONS)) or os.path.basename(path) in LOCK_FILES
+    return (
+        path.lower().endswith(tuple(IGNORED_DIFF_EXTENSIONS))
+        or os.path.basename(path) in LOCK_FILES
+        or is_secret_file(path)
+    )
 
 
 def _new_path(diff_header: str) -> Optional[str]:
@@ -433,10 +441,10 @@ def _changes_existing_file(file: dict) -> bool:
 
 
 def _stored_lines(path: str, lines: List[str]) -> List[str]:
-    """메모리를 아끼려고 아주 긴 변경은 선언부 위주로 줄여 둔다."""
+    """비밀값을 가린 뒤, 메모리를 아끼려고 아주 긴 변경은 선언부 위주로 줄여 둔다."""
     if not lines:
         return []
-    text = "\n".join(lines)
+    text = mask_secrets("\n".join(lines))
     if len(text) < MAX_STORED_DIFF_CHARS:
         return text.split("\n")
     return compress_diff_block(path, text, MAX_STORED_DIFF_CHARS).splitlines()
@@ -585,7 +593,7 @@ def get_all_contributors_summary(dir_path: str, exclude_author: str = None, excl
 
             contributor = contributors.setdefault(name, {"commits": 0, "files": {}, "subjects": []})
             contributor["commits"] += 1
-            contributor["subjects"].append(subject)
+            contributor["subjects"].append(mask_secrets(subject))
             for line in numstat.splitlines():
                 columns = line.split("\t", 2)
                 if len(columns) != 3:

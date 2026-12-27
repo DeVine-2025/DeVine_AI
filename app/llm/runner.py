@@ -1,12 +1,14 @@
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from typing import Callable, Optional, Sequence
 
 from app.llm.base import LlmClient, LlmRequest, LlmResult
 from app.llm.errors import LlmError, LlmOutputError, LlmTimeoutError
 from app.llm.json_parser import parse_json_object
 from app.llm.schema_check import find_schema_error
+from app.utils.secret_filter import mask_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ class LlmRunner:
         self._switch_after = switch_after
 
     async def generate_json(self, request: LlmRequest) -> LlmResult:
+        request = replace(request, prompt=mask_secrets(request.prompt))
         deadline = time.monotonic() + request.total_timeout
         error: Optional[LlmError] = None
 

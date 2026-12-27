@@ -1,5 +1,6 @@
 import json
 import subprocess
+import time
 
 import pytest
 
@@ -27,6 +28,7 @@ from app.utils.code_outliner import compress_diff_block
 from app.utils.diff_budgeter import budget_file_changes_v3
 from app.utils.infra_detector import is_infra_file
 from app.utils.metadata_extractor import extract_change_metadata
+from app.utils.secret_filter import SECRET_MASK, mask_secrets
 from app.utils.tree_builder import get_all_relative_file_paths
 from app.utils.work_summary import current_author_paths, summarize_author_work
 from .test_llm_runner import FakeClient
@@ -753,3 +755,94 @@ async def test_unverified_feature_is_not_promoted_to_key_implementation(git_repo
     report = await report_of(path, monkeypatch, AnswerLlm(answer))
     assert [item["title"] for item in report["main"]["keyImplementations"]] == ["Login"]
     assert report["detail"]["projectSummary"]["implemented"] == ["Login"]
+
+
+@pytest.mark.asyncio
+async def test_sensitive_values_never_reach_the_prompt(git_repo, monkeypatch):
+    path, git, commit = git_repo
+    marker = "MARKER" + "x9" * 10
+    secret_files = [".env", "demo/.env.production", "example/private.pem", "fake/config.secret.json", "certs/server.key"]
+    commit("feat: 추가", {name: f"{marker}\n" for name in secret_files})
+    git("rm", "-q", *secret_files)
+    commit(f"fix: password={marker}", {
+        "src/login.py": f'API_KEY = "{marker}"\nurl = "postgres://admin:{marker}@db/app"\ndef login(): pass\n',
+        "src/main/resources/application.yml": f"spring:\n  password: {marker}\n  url: ${{DB_URL}}\n",
+        ".env.example": "API_KEY=\n",
+    })
+    commit(f"fix: token={marker}", {"src/mate.py": "a = 1\n"}, author="mate")
+    llm = FakeLlm(FEATURE_SCHEMA)
+    await report_of(path, monkeypatch, llm)
+    prompt = llm.request.prompt
+    assert marker not in prompt
+    assert "def login(): pass" in prompt and "${DB_URL}" in prompt and "=== .env.example" in prompt
+
+
+@pytest.mark.parametrize("line", [
+    "token: string", "const token = useAuthToken()", "String password = request.getPassword();",
+    "password: ${DB_PASSWORD}", "accessToken: authStore.accessToken,", 'label = "비밀번호를 입력하세요"',
+    "token = tokens[index1]", "private final TokenProvider2 tokenProvider2;",
+])
+def test_ordinary_code_is_not_masked(line):
+    assert mask_secrets(line) == line
+
+
+@pytest.mark.parametrize("line", [
+    "key AKIA" + "ABCDEFGH12345678", "ghp_" + "a1" * 18, "Bearer eyJ" + "a1" * 10 + ".eyJ" + "b2" * 10 + ".c3c3c3c3c3",
+    "A1b2" * 16, "client_secret: 'abcd1234efgh'",
+    "x" * 200 + "password='abcd1234efgh'", "비밀번호password=abcd1234efgh", "spring.datasource.dbPassword=abcd1234efgh",
+])
+def test_known_secret_formats_are_masked(line):
+    assert SECRET_MASK in mask_secrets(line)
+
+
+@pytest.mark.parametrize("piece", [
+    "a", "token", "token=", "password = ", "://a:", "eyJ-", "a.b-c_", "-----BEGIN PRIVATE KEY-----", " ",
+])
+def test_masking_stays_fast_on_long_lines(piece):
+    started = time.monotonic()
+    mask_secrets("token" + piece * (200_000 // len(piece)))
+    assert time.monotonic() - started < 2
+
+
+SYNTHETIC_SECRET = "MARKER" + "x9" * 17
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [80, 81, 120, 300, 301])
+@pytest.mark.parametrize("author", ["tester", "mate"])
+async def test_secret_cut_by_commit_message_limit_is_masked(git_repo, monkeypatch, length, author):
+    path, _, commit = git_repo
+    commit("feat: 내 작업", {"src/login.py": "a = 1\n"})
+    secret = f'password="{SYNTHETIC_SECRET}"'
+    message = "feat: " + "가" * (length - len(secret) - 6) + secret
+    assert len(message) == length
+    commit(message, {"src/other.py": "b = 1\n"}, author=author)
+    llm = FakeLlm(FEATURE_SCHEMA)
+    await report_of(path, monkeypatch, llm)
+    assert "MARKER" not in llm.request.prompt
+
+
+@pytest.mark.asyncio
+async def test_secret_cut_by_diff_compression_is_masked(git_repo, monkeypatch):
+    path, _, commit = git_repo
+    lines = [
+        f'{"public static final String LONG_NAME_" + "N" * pad} = "a", password = "{SYNTHETIC_SECRET}";'
+        for pad in range(0, 240, 2)
+    ]
+    body = [f"    value{i} = call({i});" for i in range(4000)]
+    commit("feat: 큰 파일", {"src/Big.java": "\n".join([*lines, *body, *lines]) + "\n"})
+    llm = FakeLlm(FEATURE_SCHEMA)
+    await report_of(path, monkeypatch, llm)
+    assert "MARKER" not in llm.request.prompt and "LONG_NAME_" in llm.request.prompt
+
+
+def test_private_key_is_masked_without_hiding_code_after_it():
+    marker = "-----BEGIN PRIVATE " + "KEY-----"
+    code = f'key = text.replace("{marker}", "")\nreturn decode(key)'
+    assert "return decode(key)" in mask_secrets(code)
+    assert "MARKER" not in mask_secrets(f"{marker}\nMARKERabc123\nMARKERdef\n")
+
+
+def test_masking_twice_changes_nothing():
+    once = mask_secrets(f'password="{SYNTHETIC_SECRET}"\ntoken={SYNTHETIC_SECRET}\nurl=db://me:{SYNTHETIC_SECRET}@host')
+    assert "MARKER" not in once and mask_secrets(once) == once
