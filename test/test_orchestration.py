@@ -11,6 +11,7 @@ from app.services.orchestration.pipeline import OrchestrationPipeline
 from app.services.orchestration.schemas.feature_schema import FEATURE_SCHEMA
 from app.services.orchestration.schemas.insight_schema import INSIGHT_SCHEMA
 from app.services.orchestration.validators.path_validator import PathValidator
+from app.utils.code_outliner import compress_diff_block, is_signature_line
 from app.utils.diff_budgeter import budget_commit_messages
 from .report_contract import REPORT_SCHEMA
 
@@ -97,6 +98,62 @@ def test_path_validator_keeps_dot_directories_and_drops_unknown_infra_files():
     assert result["codeInsights"][0]["codeLocation"] == ["src/app.py"]
     assert result["infraAndDevOps"]["keyFiles"] == [".github/workflows/ci.yml"]
     assert stats == {"total_checked": 3, "valid_exact": 2, "corrected": 0, "removed_hallucinations": 1}
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("src/pages/Login.tsx", "src/pages/Login.tsx"),
+    ("@/pages/Login.tsx", "src/pages/Login.tsx"),
+    ("repo/src/pages/Login.tsx", "src/pages/Login.tsx"),
+    ("src/old/Login.tsx", "src/pages/Login.tsx"),
+    ("b/index.ts", "src/b/index.ts"),
+    ("lib/payment/index.ts", None),
+    ("lib/main.py", None),
+    ("lib/Card.tsx", None),
+    ("src/pay/Pay.tsx", None),
+])
+def test_path_is_corrected_only_when_the_match_is_clear(raw, expected):
+    validator = PathValidator({
+        "src/a/index.ts", "src/b/index.ts", "src/main.py", "src/pages/Login.tsx", "src/x/Card.tsx", "src/y/Card.tsx",
+    })
+    assert validator.validate_and_correct_path(raw) == expected
+
+
+def test_feature_without_valid_path_stays_empty():
+    result, _ = PathValidator({"src/app.py"}).validate_feature_analysis({
+        "implementedFeatures": [{"features": [{"codeLocation": ["src/pay.py"]}]}],
+    })
+    assert result["implementedFeatures"][0]["features"][0]["codeLocation"] == []
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("    public ResponseEntity<ReportRes> createReport(Long id) {", True),
+    ("    private void validateOwner(Member m) {", True),
+    ("    public Map<String, List<Long>> group(", True),
+    ("    Optional<Report> findById(Long id);", True),
+    ("public static final class Holder {", True),
+    ("pub fn install(app: &App) -> Result<()> {", True),
+    ("pub(crate) struct Manifest {", True),
+    ("impl Manager for App {", True),
+    ("    override suspend fun load() {", True),
+    ("  async handleSubmit(e) {", True),
+    ("  render() {", True),
+    ("    if (report.isEmpty()) {", False),
+    ("    } else if (ready) {", False),
+    ("    return repository.save(report);", False),
+    ("    private final Clock clock = Clock.systemUTC();", False),
+    ("    reportRepository.save(report);", False),
+    ("    items.forEach((item) => {", False),
+])
+def test_signature_lines(line, expected):
+    assert is_signature_line(line) is expected
+
+
+def test_big_file_keeps_every_method_name_within_limit():
+    body = "\n".join("        total = total + repository.count();" for _ in range(20))
+    code = "\n".join(f"    public Response<Item> handle{i}(Long id) {{\n{body}\n    }}" for i in range(60))
+    result = compress_diff_block("Big.java", code, 6000)
+    assert len(result) <= 6000
+    assert all(f"handle{i}(" in result for i in range(60))
 
 
 def test_commit_messages_are_capped_and_keep_latest_first():

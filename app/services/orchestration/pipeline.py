@@ -69,7 +69,6 @@ class OrchestrationPipeline:
         total_lines: int,
         development_period: str,
         available_techstacks: Optional[List[str]] = None,
-        author_modified_files: Optional[List[str]] = None,
         change_metadata: str = "",
         infra_changes: str = "",
     ) -> OrchestrationResult:
@@ -114,8 +113,7 @@ class OrchestrationPipeline:
         # -------------------------------------------------------------
         validator = PathValidator(valid_paths=valid_paths)
         validated_stage1, path_stats = validator.validate_feature_analysis(
-            feature_result=stage1.data,
-            fallback_files=author_modified_files
+            feature_result=stage1.data
         )
         metrics.path_stats = path_stats
         logger.info(f"[OrchestrationPipeline] 가드레일 완료: {path_stats}")

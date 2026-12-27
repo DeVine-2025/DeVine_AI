@@ -15,6 +15,17 @@ from typing import List
 
 logger = logging.getLogger(__name__)
 
+_MODIFIER = (
+    r"(?:public|private|protected|internal|static|final|abstract|synchronized|default|native|open|override"
+    r"|suspend|inline|sealed|data|inner|async|unsafe|export|readonly|pub(?:\([^)]*\))?)"
+)
+_NOT_DECLARATION = (
+    r"(?:if|else|for|while|switch|catch|try|do|return|new|throw|await|yield|case|when|match|with|using"
+    r"|delete|typeof|defer|go|select|function|super|this|synchronized)"
+)
+MAX_SIGNATURE_LINE_CHARS = 300
+EXIT_PREFIXES = ("+return", "-return", "+throw", "+yield", "return ", "throw ")
+
 # 각 언어별 클래스/함수/인터페이스 선언부 시그니처 정규식
 SIGNATURE_PATTERNS = [
     # Python
@@ -25,8 +36,14 @@ SIGNATURE_PATTERNS = [
     re.compile(r"^\s*(export\s+)?(default\s+)?(class|interface|type|enum)\s+[A-Za-z0-9_]+"),
     re.compile(r"^\s*(export\s+)?(const|let|var)\s+[A-Za-z0-9_]+\s*=\s*(async\s*)?\("),
     re.compile(r"^\s*(export\s+)?(const|let|var)\s+[A-Za-z0-9_]+\s*:\s*[A-Za-z0-9_<>[\]]+\s*="),
-    # Java / Kotlin / Go / Rust
-    re.compile(r"^\s*(public|private|protected|static|final|abstract)?\s*(class|interface|record|enum|fun|fn)\s+[A-Za-z0-9_]+"),
+    # Java / Kotlin / Rust 타입과 함수
+    re.compile(rf"^(?:{_MODIFIER}\s+)*(?:class|interface|record|enum|object|struct|trait|fun|fn)\s+[A-Za-z_<]"),
+    re.compile(r"^(?:unsafe\s+)?impl\b[^=;]*\{"),
+    # Java / TS 메서드 (제어자가 있는 선언, 제어자 없는 선언)
+    re.compile(rf"^(?:{_MODIFIER}\s+)+(?:[\w.$<>\[\],?&]+\s+)*[\w$]+\s*\("),
+    re.compile(rf"^(?!{_NOT_DECLARATION}\b)(?:[\w.$<>\[\],?]+\s+)*[\w$]+\s*\([^=]*\)[^=;(]*\{{$"),
+    re.compile(rf"^(?!{_NOT_DECLARATION}\b)(?:[\w.$<>\[\],?]+\s+)+[\w$]+\s*\([^=]*\)\s*;$"),
+    # Go
     re.compile(r"^\s*func\s+(\([A-Za-z0-9_* ]+\)\s+)?[A-Za-z0-9_]+"),
     # SQL / Migration
     re.compile(r"^\s*(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|PROCEDURE|FUNCTION)\s+", re.IGNORECASE),
@@ -45,7 +62,36 @@ def is_signature_line(line: str) -> bool:
     if stripped.startswith("+") and not stripped.startswith("+++"):
         stripped = stripped[1:].strip()
 
-    return any(pat.search(stripped) for pat in SIGNATURE_PATTERNS)
+    head = stripped[:MAX_SIGNATURE_LINE_CHARS]
+    return any(pat.search(head) for pat in SIGNATURE_PATTERNS)
+
+
+def _outline(lines: List[str], context_lines: int, keep_exits: bool) -> str:
+    """헤더와 시그니처를 남기고 나머지 본문은 생략된 줄 수로 바꾼다."""
+    preserved: List[str] = []
+    collapsed = 0
+    remaining_context = 0
+
+    for line in lines:
+        is_header = line.startswith(("===", "[", "+추가:", "-삭제:"))
+        is_signature = not is_header and is_signature_line(line)
+        is_exit = keep_exits and line.strip().startswith(EXIT_PREFIXES)
+        if not (is_header or is_signature or is_exit or remaining_context > 0):
+            collapsed += 1
+            continue
+
+        if collapsed:
+            preserved.append(f"... [{collapsed}줄 생략]")
+            collapsed = 0
+        preserved.append(line)
+        if is_signature:
+            remaining_context = context_lines
+        elif remaining_context > 0 and not is_header:
+            remaining_context -= 1
+
+    if collapsed:
+        preserved.append(f"... [{collapsed}줄 생략]")
+    return "\n".join(preserved)
 
 
 def compress_diff_block(
@@ -65,50 +111,9 @@ def compress_diff_block(
     if len(lines) <= collapse_threshold_lines:
         return diff_text[:target_max_chars] + f"\n…({file_path} 상한 초과 생략)\n"
 
-    preserved_lines: List[str] = []
-    in_collapsible_block = False
-    collapsed_count = 0
-    recent_sig_context = 0
-
-    for i, line in enumerate(lines):
-        # 상단 헤더, 파일명, 날짜 라인은 무조건 보존
-        if line.startswith("===") or line.startswith("[") or line.startswith("+추가:") or line.startswith("-삭제:"):
-            if collapsed_count > 0:
-                preserved_lines.append(f"    ... [{collapsed_count}개 세부 로직 라인 생략 (구조 보존)] ...")
-                collapsed_count = 0
-            preserved_lines.append(line)
-            continue
-
-        # 핵심 시그니처 라인 감지
-        if is_signature_line(line):
-            if collapsed_count > 0:
-                preserved_lines.append(f"    ... [{collapsed_count}개 세부 로직 라인 생략 (구조 보존)] ...")
-                collapsed_count = 0
-            preserved_lines.append(line)
-            recent_sig_context = 3  # 시그니처 다음 3줄(파라미터/초기화)은 함께 보존
-            continue
-
-        if recent_sig_context > 0:
-            preserved_lines.append(line)
-            recent_sig_context -= 1
-            continue
-
-        # return, throw, yield 등 주요 탈출구는 보존
-        stripped = line.strip()
-        if stripped.startswith(("+return", "-return", "+throw", "+yield", "return ", "throw ")):
-            if collapsed_count > 0:
-                preserved_lines.append(f"    ... [{collapsed_count}개 세부 로직 라인 생략 (구조 보존)] ...")
-                collapsed_count = 0
-            preserved_lines.append(line)
-            continue
-
-        # 일반 본문 라인은 축약 카운트 누적
-        collapsed_count += 1
-
-    if collapsed_count > 0:
-        preserved_lines.append(f"    ... [{collapsed_count}개 세부 로직 라인 생략 (구조 보존)] ...")
-
-    compressed_text = "\n".join(preserved_lines)
+    compressed_text = _outline(lines, context_lines=3, keep_exits=True)
+    if len(compressed_text) > target_max_chars:
+        compressed_text = _outline(lines, context_lines=0, keep_exits=False)
 
     # 그래도 여전히 초과하면 최종 비율로 잘라내되 아웃라인 표기
     if len(compressed_text) > target_max_chars:
@@ -120,6 +125,6 @@ def compress_diff_block(
 
     logger.info(
         f"[CodeOutliner] '{file_path}' 구조적 압축 적용: "
-        f"{len(diff_text):,}자({len(lines)}줄) -> {len(compressed_text):,}자({len(preserved_lines)}줄)"
+        f"{len(diff_text):,}자 -> {len(compressed_text):,}자"
     )
     return compressed_text

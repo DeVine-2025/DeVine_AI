@@ -53,7 +53,7 @@ class InsightAgent:
             cat_lines.append(f"[{cat.get('category')}]")
             for f in cat.get("features", []):
                 locs = ", ".join(f.get("codeLocation", []))
-                cat_lines.append(f"  * {f.get('name')}: {'; '.join(f.get('implementation', []))} (위치: {locs})")
+                cat_lines.append(f"  * {f.get('name')}: {'; '.join(f.get('implementation', []))}{f' (위치: {locs})' if locs else ''}")
         verified_features_str = "\n".join(cat_lines)
 
         proj_summary = verified_feature_result.get("projectSummary", {})

@@ -232,8 +232,6 @@ class AnalyzerService:
         change_meta = extract_change_metadata(contributor_changes["files"], contributor_changes["stats"])
         business_diff, infra_diff, _ = budget_file_changes_v3(contributor_changes["files"])
 
-        author_modified_files = list(contributor_changes["files"])
-
         other_contributors = get_all_contributors_summary(dir_path, exclude_author=author_name, exclude_emails=author_emails)
         other_contributors_str = "\n".join([
             f"- {name}: {data['commits']}커밋"
@@ -260,7 +258,6 @@ class AnalyzerService:
             "file_changes": business_diff,
             "infra_changes": infra_diff,
             "change_metadata": change_meta["summary_text"],
-            "author_modified_files": author_modified_files,
             "other_contributors": other_contributors_str,
             "development_period": development_period,
             "available_techstacks": available_techstacks,
@@ -291,7 +288,6 @@ class AnalyzerService:
             total_lines=ctx["total_lines"],
             development_period=ctx["development_period"],
             available_techstacks=ctx["available_techstacks"],
-            author_modified_files=ctx["author_modified_files"],
             change_metadata=ctx["change_metadata"],
             infra_changes=ctx["infra_changes"],
         )

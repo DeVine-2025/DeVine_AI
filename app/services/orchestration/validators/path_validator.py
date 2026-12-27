@@ -4,12 +4,18 @@ from typing import Dict, Any, List, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
+# 여러 폴더에 흔한 이름이라 파일명만으로는 같은 파일인지 알 수 없다
+GENERIC_FILE_STEMS = {
+    "index", "main", "app", "page", "layout", "route", "routes", "mod", "lib", "utils", "types",
+    "config", "constants", "styles", "readme", "package", "dockerfile", "__init__",
+}
+
 
 class PathValidator:
     """
     결정론적 경로 검증기 (Deterministic Path Validator)
     LLM이 생성한 codeLocation이 실제 Git 저장소 내에 존재하는지 검증하고
-    환각(존재하지 않는 경로, 과거 커밋 경로, alias)을 100% 필터링/교정합니다.
+    존재하지 않는 경로는 교정하거나 제거합니다.
     """
 
     def __init__(self, valid_paths: Set[str]):
@@ -30,34 +36,28 @@ class PathValidator:
 
     def validate_and_correct_path(self, raw_path: str) -> str | None:
         """
-        단일 경로 검증 및 교정
-        1. 정확히 일치하면 그대로 반환
-        2. 파일명이 일치하는 유효 경로가 1개뿐이면 해당 경로로 자동 교정
-        3. 일치하는 유효 파일이 전혀 없으면 None 반환 (환각 제거)
+        정확히 일치하면 그대로, 아니면 후보가 하나로 정해질 때만 교정한다.
+        후보가 없거나 애매하면 None (관련 없는 파일을 붙이지 않는다)
         """
         norm = self.normalize_path(raw_path)
         if norm in self.valid_paths:
             return norm
 
-        # 접두사 누락 복구 시도 (예: app/... vs src/...)
-        fname = os.path.basename(norm)
-        candidates = self.filename_to_paths.get(fname, [])
-        if len(candidates) == 1:
-            logger.info(f"[PathValidator] 경로 자동 교정: '{raw_path}' -> '{candidates[0]}'")
-            return candidates[0]
-        elif len(candidates) > 1:
-            # 여러 개일 경우 경로 유사도가 가장 높은 것 선택
-            best_match = max(candidates, key=lambda c: len(set(c.split("/")) & set(norm.split("/"))))
-            logger.info(f"[PathValidator] 다중 후보 중 최적 매핑: '{raw_path}' -> '{best_match}'")
-            return best_match
+        candidates = self.filename_to_paths.get(os.path.basename(norm), [])
+        trimmed = norm.removeprefix("@/").removeprefix("~/")
+        matches = [c for c in candidates if c.endswith(f"/{trimmed}") or trimmed.endswith(f"/{c}") or c == trimmed]
+        if not matches and os.path.splitext(os.path.basename(norm))[0].lower() not in GENERIC_FILE_STEMS:
+            matches = candidates
+        if len(matches) == 1:
+            logger.info(f"[PathValidator] 경로 자동 교정: '{raw_path}' -> '{matches[0]}'")
+            return matches[0]
 
-        logger.warning(f"[PathValidator] 유효하지 않은 경로 제거(환각): '{raw_path}'")
+        logger.warning(f"[PathValidator] 유효하지 않은 경로 제거: '{raw_path}' (후보 {len(matches)}개)")
         return None
 
     def validate_feature_analysis(
         self,
         feature_result: Dict[str, Any],
-        fallback_files: List[str] = None
     ) -> Tuple[Dict[str, Any], Dict[str, int]]:
         """
         Stage 1 결과 전체의 codeLocation 검증
@@ -70,15 +70,12 @@ class PathValidator:
             "removed_hallucinations": 0
         }
 
-        fallback_list = [self.normalize_path(f) for f in (fallback_files or []) if self.normalize_path(f) in self.valid_paths]
-        default_fallback = fallback_list[0] if fallback_list else (next(iter(self.valid_paths)) if self.valid_paths else "README.md")
-
         for category in feature_result.get("implementedFeatures", []):
             for feat in category.get("features", []):
-                feat["codeLocation"] = self._validate_paths(feat.get("codeLocation", []), stats) or [default_fallback]
+                feat["codeLocation"] = self._validate_paths(feat.get("codeLocation", []), stats)
 
         for insight in feature_result.get("codeInsights", []):
-            insight["codeLocation"] = self._validate_paths(insight.get("codeLocation", []), stats) or [default_fallback]
+            insight["codeLocation"] = self._validate_paths(insight.get("codeLocation", []), stats)
 
         infra = feature_result.get("infraAndDevOps")
         if infra:
