@@ -17,7 +17,7 @@ Technologies Used by {author_name}: {author_techstacks}
 === Project Directories (file count, largest first) ===
 {directory_summary}
 
-=== Global Change Scale & Migration Metadata ===
+=== Change Scale ===
 {migration_metadata_summary}
 
 === Verified Infrastructure & DevOps Contributions ===
@@ -45,7 +45,7 @@ EVALUATION & SYNTHESIS INSTRUCTIONS:
 1. COHERENCE WITH STAGE 1 FINDINGS:
    - Your evaluation, improvements, and next steps must be logically grounded in the verified features and code insights provided above.
    - If significant Infrastructure/DevOps work (Docker, CI/CD, Terraform, K8s, etc.) is verified, make sure to highlight it in aiEvaluation or overview capabilities.
-   - If large-scale refactoring/migration is detected, acknowledge their broad architectural impact in the scale and evaluation.
+   - '다수 파일 일괄 변경' only counts existing files touched in one commit, so it may be plain formatting. Credit refactoring, migration, or architectural improvement only when the verified features or code insights above show it.
    - Do NOT contradict the verified facts. Do NOT invent new libraries or frameworks that were not used.
 
 2. DEPTH & TECHNICAL ACCURACY:

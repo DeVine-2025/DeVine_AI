@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import Dict, Any, List, Set, Tuple
+from typing import Dict, Any, Iterable, List, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -18,9 +18,10 @@ class PathValidator:
     존재하지 않는 경로는 교정하거나 제거합니다.
     """
 
-    def __init__(self, valid_paths: Set[str]):
+    def __init__(self, valid_paths: Set[str], author_paths: Iterable[str] = ()):
         # 표준화된 경로 세트 (소문자 매핑 포함)
         self.valid_paths = {self.normalize_path(p) for p in valid_paths}
+        self.author_paths = {self.normalize_path(p) for p in author_paths}
         # 파일명 -> 전체 상대경로 매핑 (경로 단축 또는 alias 복구용)
         self.filename_to_paths: Dict[str, List[str]] = {}
         for p in self.valid_paths:
@@ -50,7 +51,8 @@ class PathValidator:
             or [c for c in candidates if c == trimmed or ("/" in c and trimmed.endswith(f"/{c}"))]
         )
         if not matches and os.path.splitext(os.path.basename(norm))[0].lower() not in GENERIC_FILE_STEMS:
-            matches = candidates
+            # 파일명만 같으면 팀원의 다른 파일일 수 있어 본인이 작업한 파일일 때만 쓴다
+            matches = candidates if self.author_paths.issuperset(candidates) else []
         if len(matches) == 1:
             logger.info(f"[PathValidator] 경로 자동 교정: '{raw_path}' -> '{matches[0]}'")
             return matches[0]

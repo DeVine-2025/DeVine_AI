@@ -6,7 +6,7 @@
 # - keyImplementations: 2~3개
 # - codeInsights: 2~3개
 # - infraAndDevOps: 인프라/설정/DevOps 전용 기여 항목
-# - migrationMeta: 전사적 리팩토링/마이그레이션 메타데이터
+# - migrationMeta: 전체 변경 규모 메타데이터
 
 FEATURE_SCHEMA = {
     "type": "object",
@@ -18,13 +18,13 @@ FEATURE_SCHEMA = {
         },
         "migrationMeta": {
             "type": "object",
-            "description": "전체 변경 규모 및 대규모 마이그레이션 메타데이터",
+            "description": "전체 변경 규모 메타데이터",
             "properties": {
                 "totalFilesModified": {"type": "number"},
-                "isLargeScale": {"type": "boolean"},
+                "isLargeScale": {"type": "boolean", "description": "통계의 '다수 파일 일괄 변경' 값"},
                 "scopeDescription": {
                     "type": "string",
-                    "description": "전역적인 구조 변경이나 마이그레이션이 있었는지, 핵심 15~25개 선별 맥락을 1~2문장으로 기술"
+                    "description": "변경이 어느 영역에 걸쳐 있는지와 핵심 15~25개 선별 맥락을 1~2문장으로 기술"
                 }
             },
             "required": ["totalFilesModified", "isLargeScale", "scopeDescription"]

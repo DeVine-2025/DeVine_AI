@@ -27,7 +27,7 @@ from app.utils.tree_builder import build_project_tree, get_all_relative_file_pat
 from app.utils.text_processor import extract_embedding_text
 from app.errors.exceptions import AuthorMatchException
 from app.services.orchestration.factory import create_pipeline
-from app.utils.work_summary import summarize_author_work, summarize_other_contributors
+from app.utils.work_summary import current_author_paths, summarize_author_work, summarize_other_contributors
 from app.utils.diff_budgeter import budget_commit_messages, budget_file_changes_v3, budget_tree_structure
 from app.utils.metadata_extractor import extract_change_metadata
 
@@ -184,9 +184,9 @@ class AnalyzerService:
 
         other_contributors = get_all_contributors_summary(dir_path, exclude_author=author_name, exclude_emails=author_emails)
         other_contributors_str = summarize_other_contributors(other_contributors)
-        author_work = summarize_author_work(
-            contributor_changes["files"], valid_paths, get_rename_history(dir_path)
-        )
+        rename_history = get_rename_history(dir_path)
+        author_work = summarize_author_work(contributor_changes["files"], valid_paths, rename_history)
+        author_paths = current_author_paths(contributor_changes["files"], valid_paths, rename_history)
 
         development_period = get_development_period(dir_path)
 
@@ -201,6 +201,7 @@ class AnalyzerService:
             "total_lines": total_lines,
             "tree_structure": tree_structure,
             "valid_paths": valid_paths,
+            "author_paths": author_paths,
             "lines_added": contributor_changes["stats"]["totalAdded"],
             "lines_deleted": contributor_changes["stats"]["totalDeleted"],
             "files_modified": contributor_changes["stats"]["filesModified"],
@@ -230,6 +231,7 @@ class AnalyzerService:
             tech_stack=ctx["tech_stack"],
             tree_structure=ctx["tree_structure"],
             valid_paths=ctx["valid_paths"],
+            author_paths=ctx["author_paths"],
             lines_added=ctx["lines_added"],
             lines_deleted=ctx["lines_deleted"],
             files_modified=ctx["files_modified"],

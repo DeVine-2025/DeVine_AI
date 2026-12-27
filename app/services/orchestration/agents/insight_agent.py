@@ -73,7 +73,7 @@ class InsightAgent:
         if migration_meta:
             migration_str = (
                 f"- 총 수정 파일: {migration_meta.get('totalFilesModified', 0)}개\n"
-                f"- 대규모 리팩토링 여부: {migration_meta.get('isLargeScale', False)}\n"
+                f"- 다수 파일 일괄 변경: {'예' if migration_meta.get('isLargeScale') else '아니요'}\n"
                 f"- 범위 맥락: {migration_meta.get('scopeDescription', '')}"
             )
 

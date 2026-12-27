@@ -118,7 +118,7 @@ def test_path_validator_keeps_dot_directories_and_drops_unknown_infra_files():
 def test_path_is_corrected_only_when_the_match_is_clear(raw, expected):
     validator = PathValidator({
         "src/a/index.ts", "src/b/index.ts", "src/main.py", "src/pages/Login.tsx", "src/x/Card.tsx", "src/y/Card.tsx",
-    })
+    }, author_paths={"src/pages/Login.tsx", "src/x/Card.tsx"})
     assert validator.validate_and_correct_path(raw) == expected
 
 

@@ -35,6 +35,17 @@ def summarize_directories(paths: Iterable[str]) -> str:
     return "\n".join(f"- {directory}: {count}개" for directory, count in counts.most_common(MAX_DIRECTORIES))
 
 
+def current_author_paths(files: Dict[str, Any], valid_paths: Set[str], history: RenameHistory) -> Set[str]:
+    """본인이 내용을 고친 파일의 현재 경로. 이름만 바꾼 파일과 없어진 파일은 뺀다."""
+    paths = {
+        history.current_path(original, change["commit"], valid_paths)
+        for original, data in files.items()
+        for change in data["changes"]
+        if change["addedCount"] or change["deleted"]
+    }
+    return paths - {None}
+
+
 def summarize_author_work(
     files: Dict[str, Any], valid_paths: Set[str], history: Optional[RenameHistory] = None
 ) -> str:

@@ -16,7 +16,7 @@ from app.utils.diff_budgeter import budget_file_changes_v3
 from app.utils.infra_detector import is_infra_file
 from app.utils.metadata_extractor import extract_change_metadata
 from app.utils.tree_builder import get_all_relative_file_paths
-from app.utils.work_summary import summarize_author_work
+from app.utils.work_summary import current_author_paths, summarize_author_work
 from .test_orchestration import FakeLlm
 
 
@@ -122,7 +122,17 @@ def test_moving_many_files_is_a_large_scale_refactoring(git_repo):
     changes = changes_of(path)
     meta = extract_change_metadata(changes["files"], changes["stats"])
     assert meta["is_large_scale_refactoring"] is True
-    assert "대규모 구조 변경**: 예 (한 커밋에서 수정하거나 이동한 기존 파일 최대 40개)" in meta["summary_text"]
+    assert "다수 파일 일괄 변경**: 예 (한 커밋에서 수정하거나 이동한 기존 파일 최대 40개)" in meta["summary_text"]
+
+
+def test_formatting_many_files_is_not_called_refactoring(git_repo):
+    path, _, commit = git_repo
+    commit("feat: 추가", {f"src/new{i}.py": "def run():\n  return 1\n" for i in range(30)})
+    commit("style: 들여쓰기", {f"src/new{i}.py": "def run():\n    return 1\n" for i in range(30)})
+    changes = changes_of(path)
+    summary = extract_change_metadata(changes["files"], changes["stats"])["summary_text"]
+    assert "다수 파일 일괄 변경**: 예" in summary
+    assert "리팩토링" not in summary and "구조 변경" not in summary
 
 
 def test_directory_count_ignores_file_names():
@@ -238,23 +248,55 @@ def test_edit_on_the_old_path_in_another_branch_follows_the_move(git_repo):
     assert work_summary_of(path) == "- src: +1줄 (B.tsx +1)"
 
 
+def correct_path(path, raw):
+    valid = get_all_relative_file_paths(str(path))
+    mine = current_author_paths(changes_of(path)["files"], valid, get_rename_history(str(path)))
+    return PathValidator(valid, mine).validate_and_correct_path(raw)
+
+
+def test_deleted_file_is_not_corrected_to_a_teammates_file(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 결제 버튼", {"src/payment/Button.tsx": "mine\n"})
+    git("rm", "src/payment/Button.tsx")
+    commit("refactor: 삭제")
+    commit("feat: 관리자 버튼", {"src/admin/Button.tsx": "mate = 1\n" * 20}, author="mate")
+    assert correct_path(path, "src/payment/Button.tsx") is None
+
+    git("mv", "src/admin/Button.tsx", "src/Button.tsx")
+    commit("refactor: 팀원 파일 이동만")
+    assert correct_path(path, "src/payment/Button.tsx") is None
+
+
+def test_my_file_moved_by_a_teammate_is_still_corrected(git_repo):
+    path, git, commit = git_repo
+    commit("feat: 결제 버튼", {"src/payment/Button.tsx": "mine = 1\n" * 20})
+    (path / "src/common").mkdir()
+    git("mv", "src/payment/Button.tsx", "src/common/Button.tsx")
+    commit("refactor: 이동", author="mate")
+    assert correct_path(path, "src/payment/Button.tsx") == "src/common/Button.tsx"
+
+
 @pytest.mark.asyncio
-async def test_second_stage_gets_evidence_and_code_computed_scale():
+@pytest.mark.parametrize("large, label", [(False, "아니요"), (True, "예")])
+async def test_second_stage_gets_evidence_and_code_computed_scale(large, label):
     feature_llm, insight_llm = FakeLlm(FEATURE_SCHEMA), FakeLlm(INSIGHT_SCHEMA)
     pipeline = OrchestrationPipeline(FeatureAgent(feature_llm), InsightAgent(insight_llm), CostGuard("fake", 0.08))
     result = await pipeline.execute(
         repo_url="https://github.com/test/repo", author_name="tester", total_commits=1, user_commits=1,
         contribution_ratio=100, tech_stack='{"frameworks": ["FastAPI"]}', tree_structure="", valid_paths={"src/app.py"},
+        author_paths={"src/app.py"},
         lines_added=1, lines_deleted=0, files_modified=77, commit_messages="", file_changes="", other_contributors="",
-        total_files=1, total_lines=1, development_period="", is_large_scale=False,
+        total_files=1, total_lines=1, development_period="", is_large_scale=large,
     )
     prompt = insight_llm.request.prompt
     assert "FastAPI" in prompt
     assert "title 값: points 값 (위치: src/app.py)" in prompt
     assert "- src: 1개" in prompt
     assert "총 수정 파일: 77개" in prompt
+    assert f"다수 파일 일괄 변경: {label}\n" in prompt
+    assert "대규모 리팩토링" not in prompt and "large-scale" not in prompt
     meta = result.report["detail"]["migrationMeta"]
-    assert (meta["totalFilesModified"], meta["isLargeScale"]) == (77, False)
+    assert (meta["totalFilesModified"], meta["isLargeScale"]) == (77, large)
 
 
 def test_busy_author_keeps_late_methods_of_a_big_commit(git_repo):

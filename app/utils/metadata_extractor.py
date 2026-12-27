@@ -48,7 +48,8 @@ def extract_change_metadata(
     top_dirs = dir_counter.most_common(5)
     top_exts = ext_counter.most_common(5)
 
-    # 새 파일을 많이 추가한 것과 구분하려고, 한 커밋에서 고치거나 옮긴 기존 파일 수로 판정한다
+    # 새 파일을 많이 추가한 것과 구분하려고, 한 커밋에서 고치거나 옮긴 기존 파일 수로 판정한다.
+    # 변경 내용은 보지 않으므로 리팩토링이라는 뜻은 아니다
     restructured_files = (stats or {}).get("maxRestructuredFiles", 0)
     is_large_scale = restructured_files >= LARGE_SCALE_FILES_PER_COMMIT
 
@@ -60,7 +61,7 @@ def extract_change_metadata(
         f"- **총 수정 파일 수**: {total_files}개 (핵심 대표 경로 15~25개 심층 분석)",
         f"- **주요 변경 디렉터리**: {dir_summary}",
         f"- **주요 확장자 분포**: {ext_summary}",
-        f"- **대규모 구조 변경**: {'예' if is_large_scale else '아니요'} "
+        f"- **다수 파일 일괄 변경**: {'예' if is_large_scale else '아니요'} "
         f"(한 커밋에서 수정하거나 이동한 기존 파일 최대 {restructured_files}개)",
     ]
 

@@ -60,6 +60,7 @@ class OrchestrationPipeline:
         tech_stack: str,
         tree_structure: str,
         valid_paths: Set[str],
+        author_paths: Set[str],
         lines_added: int,
         lines_deleted: int,
         files_modified: int,
@@ -115,7 +116,7 @@ class OrchestrationPipeline:
         # -------------------------------------------------------------
         # Guardrail: Deterministic Path Validation
         # -------------------------------------------------------------
-        validator = PathValidator(valid_paths=valid_paths)
+        validator = PathValidator(valid_paths=valid_paths, author_paths=author_paths)
         validated_stage1, path_stats = validator.validate_feature_analysis(
             feature_result=stage1.data
         )
