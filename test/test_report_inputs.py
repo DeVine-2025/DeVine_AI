@@ -149,7 +149,7 @@ def test_directory_count_ignores_file_names():
     ({"index.ts"}, "@/index.ts", "index.ts"),
 ])
 def test_root_files_do_not_confuse_path_correction(valid, raw, expected):
-    assert PathValidator(valid).validate_and_correct_path(raw) == expected
+    assert PathValidator(valid, author_paths=valid).validate_and_correct_path(raw) == expected
 
 
 def test_tracked_files_in_excluded_folder_names_and_korean_names_are_kept(git_repo):
@@ -265,6 +265,18 @@ def test_deleted_file_is_not_corrected_to_a_teammates_file(git_repo):
     git("mv", "src/admin/Button.tsx", "src/Button.tsx")
     commit("refactor: 팀원 파일 이동만")
     assert correct_path(path, "src/payment/Button.tsx") is None
+
+
+@pytest.mark.parametrize("raw", ["build.sh", "admin/payment/Button.tsx", "payment/Button.tsx"])
+def test_file_only_a_teammate_wrote_is_not_my_evidence(git_repo, raw):
+    path, _, commit = git_repo
+    commit("feat: 추가", {"src/app.py": "a = 1\n"})
+    commit("feat: 팀원 작업", {"build.sh": "echo 1\n", "admin/payment/Button.tsx": "mate = 1\n"}, author="mate")
+    assert correct_path(path, raw) is None
+    assert correct_path(path, "src/app.py") == "src/app.py"
+
+    commit("fix: 팀원 파일 수정", {"build.sh": "echo 2\n", "admin/payment/Button.tsx": "mate = 2\n"})
+    assert correct_path(path, raw) in {"build.sh", "admin/payment/Button.tsx"}
 
 
 def test_my_file_moved_by_a_teammate_is_still_corrected(git_repo):

@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import Dict, Any, Iterable, List, Set, Tuple
+from typing import Dict, Any, List, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +16,10 @@ class PathValidator:
     결정론적 경로 검증기 (Deterministic Path Validator)
     LLM이 생성한 codeLocation이 실제 Git 저장소 내에 존재하는지 검증하고
     존재하지 않는 경로는 교정하거나 제거합니다.
+    개인 기여 리포트이므로 본인이 내용을 고친 파일만 남깁니다.
     """
 
-    def __init__(self, valid_paths: Set[str], author_paths: Iterable[str] = ()):
+    def __init__(self, valid_paths: Set[str], author_paths: Set[str]):
         # 표준화된 경로 세트 (소문자 매핑 포함)
         self.valid_paths = {self.normalize_path(p) for p in valid_paths}
         self.author_paths = {self.normalize_path(p) for p in author_paths}
@@ -38,12 +39,19 @@ class PathValidator:
     def validate_and_correct_path(self, raw_path: str) -> str | None:
         """
         정확히 일치하면 그대로, 아니면 후보가 하나로 정해질 때만 교정한다.
-        후보가 없거나 애매하면 None (관련 없는 파일을 붙이지 않는다)
+        후보가 없거나 애매하면, 또는 본인이 고치지 않은 파일이면 None (관련 없는 파일을 붙이지 않는다)
         """
         norm = self.normalize_path(raw_path)
-        if norm in self.valid_paths:
-            return norm
+        matches = [norm] if norm in self.valid_paths else self._find_candidates(norm)
+        if len(matches) != 1 or matches[0] not in self.author_paths:
+            logger.warning(f"[PathValidator] 유효하지 않은 경로 제거: '{raw_path}' (후보 {len(matches)}개)")
+            return None
 
+        if matches[0] != norm:
+            logger.info(f"[PathValidator] 경로 자동 교정: '{raw_path}' -> '{matches[0]}'")
+        return matches[0]
+
+    def _find_candidates(self, norm: str) -> List[str]:
         candidates = self.filename_to_paths.get(os.path.basename(norm), [])
         trimmed = norm.removeprefix("@/").removeprefix("~/")
         matches = (
@@ -51,14 +59,8 @@ class PathValidator:
             or [c for c in candidates if c == trimmed or ("/" in c and trimmed.endswith(f"/{c}"))]
         )
         if not matches and os.path.splitext(os.path.basename(norm))[0].lower() not in GENERIC_FILE_STEMS:
-            # 파일명만 같으면 팀원의 다른 파일일 수 있어 본인이 작업한 파일일 때만 쓴다
-            matches = candidates if self.author_paths.issuperset(candidates) else []
-        if len(matches) == 1:
-            logger.info(f"[PathValidator] 경로 자동 교정: '{raw_path}' -> '{matches[0]}'")
-            return matches[0]
-
-        logger.warning(f"[PathValidator] 유효하지 않은 경로 제거: '{raw_path}' (후보 {len(matches)}개)")
-        return None
+            matches = candidates
+        return matches
 
     def validate_feature_analysis(
         self,

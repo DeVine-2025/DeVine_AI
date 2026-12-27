@@ -94,7 +94,8 @@ async def test_real_repository_produces_report_matching_existing_contract(repo, 
 
 
 def test_path_validator_keeps_dot_directories_and_drops_unknown_infra_files():
-    validator = PathValidator({".github/workflows/ci.yml", "src/app.py"})
+    paths = {".github/workflows/ci.yml", "src/app.py"}
+    validator = PathValidator(paths, author_paths=paths)
     result, stats = validator.validate_feature_analysis({
         "codeInsights": [{"codeLocation": ["./src/app.py"]}],
         "infraAndDevOps": {"keyFiles": [".github/workflows/ci.yml", "missing.tf"]},
@@ -118,12 +119,12 @@ def test_path_validator_keeps_dot_directories_and_drops_unknown_infra_files():
 def test_path_is_corrected_only_when_the_match_is_clear(raw, expected):
     validator = PathValidator({
         "src/a/index.ts", "src/b/index.ts", "src/main.py", "src/pages/Login.tsx", "src/x/Card.tsx", "src/y/Card.tsx",
-    }, author_paths={"src/pages/Login.tsx", "src/x/Card.tsx"})
+    }, author_paths={"src/pages/Login.tsx", "src/b/index.ts", "src/x/Card.tsx"})
     assert validator.validate_and_correct_path(raw) == expected
 
 
 def test_feature_without_valid_path_stays_empty():
-    result, _ = PathValidator({"src/app.py"}).validate_feature_analysis({
+    result, _ = PathValidator({"src/app.py"}, author_paths={"src/app.py"}).validate_feature_analysis({
         "implementedFeatures": [{"features": [{"codeLocation": ["src/pay.py"]}]}],
     })
     assert result["implementedFeatures"][0]["features"][0]["codeLocation"] == []
